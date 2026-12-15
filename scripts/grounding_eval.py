@@ -35,16 +35,33 @@ def main():
         print(f"\n{fname} task={task!r} latency={lat:.1f}s")
         print(" reply:", json.dumps(reply)[:400])
         acts = reply.get("actions") or []
-        click = next((a for a in acts if "x" in a and "y" in a), None)
-        if click:
+        click = next((a for a in acts
+                      if isinstance(a, dict)
+                      and isinstance(a.get("x"), (int, float))
+                      and isinstance(a.get("y"), (int, float))), None)
+        # tolerate {"x": "123"} style string coords too
+        if click is None:
+            click = next((a for a in acts
+                          if isinstance(a, dict) and "x" in a and "y" in a), None)
+        if click and isinstance(click["x"], (int, float)):
             pred_pt = image_to_points(click["x"], click["y"], img_w, img_h,
                                       screen_w, screen_h)
             tx, ty = truth[fname][key]
             err = ((pred_pt[0] - tx) ** 2 + (pred_pt[1] - ty) ** 2) ** 0.5
             print(f" pred(img)=({click['x']},{click['y']}) pred(pt)={pred_pt} "
                   f"true(pt)=({tx:.0f},{ty:.0f}) err={err:.0f}pt")
+        elif click and isinstance(click["x"], str):
+            try:
+                pred_pt = image_to_points(float(click["x"]), float(click["y"]),
+                                          img_w, img_h, screen_w, screen_h)
+                tx, ty = truth[fname][key]
+                err = ((pred_pt[0] - tx) ** 2 + (pred_pt[1] - ty) ** 2) ** 0.5
+                print(f" pred(img)=({click['x']},{click['y']}) pred(pt)={pred_pt} "
+                      f"true(pt)=({tx:.0f},{ty:.0f}) err={err:.0f}pt [str coords]")
+            except Exception as e:
+                print(f" malformed coords: {e}")
         else:
-            print(" no coordinate action in reply")
+            print(" no usable coordinate action in reply")
 
 
 if __name__ == "__main__":

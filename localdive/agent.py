@@ -5,7 +5,6 @@ import re
 import subprocess
 import threading
 import time
-from pathlib import Path
 from typing import Callable, List, Optional
 
 from . import actions, config
@@ -13,7 +12,7 @@ from .screen import capture_screen, model_image_size, screen_size_points
 
 FAST_PATH = re.compile(r"^\s*(open|launch|start)\s+(.+?)\s*$", re.IGNORECASE)
 
-LOG_DIR = Path.home() / "localdive" / "logs"
+LOG_DIR = config.LOG_DIR
 
 
 def fast_path(task: str) -> Optional[str]:
@@ -102,7 +101,9 @@ class Agent(threading.Thread):
                 continue
 
             thought = reply.get("thought", "")
-            acts = reply.get("actions", [])[:3]
+            acts = [a for a in reply.get("actions", [])
+                    if isinstance(a, dict) and isinstance(a.get("type"), str)][:3]
+            dropped = len(reply.get("actions", [])) - len(acts)
             self.ui.put(("step", {"thought": thought,
                                   "action": actions.describe(acts[0]) if acts else "—"}))
             descs = []
@@ -125,7 +126,9 @@ class Agent(threading.Thread):
                 except Exception as exc:
                     descs.append(f"error in {actions.describe(act)}: {exc}")
                 time.sleep(config.SETTLE_SECONDS)
-            history.append(f"step {step}: thought={thought} actions={descs}")
+            history.append(
+                f"step {step}: thought={thought} actions={descs}"
+                + (f" ({dropped} malformed/overflow actions dropped)" if dropped else ""))
             if done_msg is not None:
                 self.ui.put(("status", "Done"))
                 self.ui.put(("done", done_msg))

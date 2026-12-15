@@ -31,6 +31,16 @@ def _extract_json(text: str) -> Optional[dict]:
     return None
 
 
+def _normalize_actions(reply: dict) -> None:
+    """Repair common model schema quirks in place (e.g. {"x": [x, y]})."""
+    for act in reply.get("actions") or []:
+        if not isinstance(act, dict):
+            continue
+        x, y = act.get("x"), act.get("y")
+        if y is None and isinstance(x, (list, tuple)) and len(x) == 2:
+            act["x"], act["y"] = x[0], x[1]
+
+
 class OllamaBackend:
     def __init__(self, model: str = config.MODEL):
         self.model = model
@@ -46,6 +56,7 @@ class OllamaBackend:
         resp = self._chat(messages)
         parsed = _extract_json(resp)
         if parsed is not None:
+            _normalize_actions(parsed)
             return parsed
         # One retry asking for clean JSON.
         messages.append({"role": "assistant", "content": resp})
@@ -53,6 +64,7 @@ class OllamaBackend:
         resp2 = self._chat(messages)
         parsed = _extract_json(resp2)
         if parsed is not None:
+            _normalize_actions(parsed)
             return parsed
         return {"error": f"could not parse model output: {resp2[:300]!r}"}
 

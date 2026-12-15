@@ -126,3 +126,50 @@ def test_scroll_positive_is_down(geom):
          mock.patch.object(actions.pyautogui, "moveTo"):
         actions.execute({"type": "scroll", "x": 10, "y": 10, "amount": 5}, **geom)
         scr.assert_called_once_with(-5)
+
+
+# ---- config selection ----
+
+def test_select_defaults_high_ram():
+    from localdive.config import select_defaults
+    d = select_defaults(18 * 1024**3, {})
+    assert d["MODEL"] == "qwen2.5vl:7b"
+    assert d["WHISPER_REPO"] == "mlx-community/whisper-small-mlx"
+    assert d["NUM_CTX"] == 8192
+    assert d["LOW_RAM"] is False
+
+def test_select_defaults_low_ram():
+    from localdive.config import select_defaults
+    d = select_defaults(8 * 1024**3, {})
+    assert d["MODEL"] == "qwen2.5vl:3b"
+    assert d["WHISPER_REPO"] == "mlx-community/whisper-base-mlx"
+    assert d["NUM_CTX"] == 4096
+    assert d["LOW_RAM"] is True
+
+def test_select_defaults_env_override():
+    from localdive.config import select_defaults
+    d = select_defaults(8 * 1024**3, {"LOCALDIVE_MODEL": "qwen2.5vl:7b",
+                                      "LOCALDIVE_WHISPER": "x/y"})
+    assert d["MODEL"] == "qwen2.5vl:7b"
+    assert d["WHISPER_REPO"] == "x/y"
+
+def test_ram_fallback(monkeypatch):
+    import subprocess as sp
+    from localdive import config
+    monkeypatch.setattr(sp, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("no sysctl")))
+    assert config.total_ram_bytes() == 16 * 1024**3
+
+
+def test_normalize_actions_packed_xy():
+    from localdive.model import _normalize_actions
+    r = {"actions": [{"type": "click", "x": [1056, 117]}, "click", {"type": "wait"}]}
+    _normalize_actions(r)
+    assert r["actions"][0]["x"] == 1056 and r["actions"][0]["y"] == 117
+    assert "x" not in r["actions"][2]
+
+def test_normalize_actions_leaves_good_ones():
+    from localdive.model import _normalize_actions
+    r = {"actions": [{"type": "click", "x": 5, "y": 6}]}
+    _normalize_actions(r)
+    assert r["actions"][0] == {"type": "click", "x": 5, "y": 6}

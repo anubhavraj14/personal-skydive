@@ -1,67 +1,70 @@
 # LocalDive
 
-A free, fully-local voice-controlled computer-use agent for macOS. Speak (or type)
-a task; LocalDive looks at your screen and clicks/types using a local vision model.
-No cloud calls — Ollama + Qwen2.5-VL for decisions, MLX Whisper for speech.
+A free, fully-local voice-controlled computer-use agent for macOS (Apple Silicon).
+Speak or type a task; LocalDive looks at your screen and clicks/types using a local
+vision model. No cloud calls — Ollama + Qwen2.5-VL for decisions, MLX Whisper for
+speech.
 
-## Setup
-
-```bash
-# one-time: start the model server (leave running)
-~/Applications/Ollama.app/Contents/Resources/ollama serve &
-
-# model already pulled: qwen2.5vl:7b
-cd ~/localdive
-uv sync   # or: source .venv/bin/activate
-```
-
-## Run
+## Quickstart (fresh Mac)
 
 ```bash
-cd ~/localdive
-uv run localdive
+git clone <repo> localdive
+cd localdive
+./scripts/install.sh
 ```
 
-A small HUD appears top-right. Use it three ways:
+Then grant permissions (below), restart the terminal, and:
 
-- **Hold to talk** button (or global hotkey `Ctrl+Option+Space`, press once to
-  start, again to stop and run) — speak your task.
-- Type a command in the entry box and hit Enter.
-- `Stop` button or `Esc` cancels a running task.
-
-"open X" / "launch X" / "start X" commands take a fast path and skip the model.
-
-Actions the model marks as `risky` (sending messages, purchases, deleting data,
-…) pop a Yes/No confirmation in the HUD — default is No after 20 s.
+```bash
+./scripts/run.sh
+```
 
 ## macOS permissions
 
-Grant these to the **terminal app** you run `uv run localdive` from
-(e.g. Terminal / iTerm / your editor) in System Settings → Privacy & Security:
+Grant these to the **terminal app** you run from (Terminal / iTerm / VS Code) in
+System Settings → Privacy & Security, then restart the terminal:
 
-- **Screen Recording** — required for `screencapture` (real screenshots).
-- **Accessibility** — required for pyautogui clicks/keystrokes.
-- **Microphone** — required for push-to-talk.
-- **Input Monitoring** — required for the global hotkeys (pynput).
+- **Screen Recording** — screenshots
+- **Accessibility** — mouse/keyboard control
+- **Microphone** — push-to-talk
+- **Input Monitoring** — global hotkeys (Ctrl+Option+Space, Esc)
 
-Without Screen Recording, screenshots are blank/denied; without Accessibility,
-the agent can see and think but cannot click or type. Voice and typed commands
-still work if Microphone/Input Monitoring are missing.
+## Usage
 
-## Logs
+- **Hold to talk** button or `Ctrl+Option+Space` (press to start, press again to
+  stop and run the task). Or type a command in the entry box + Enter.
+- `Stop` button or `Esc` cancels a running task.
+- "open X" / "launch X" / "start X" take a fast path and skip the model.
+- Actions the model marks as **risky** (sending messages, purchases, deleting
+  data…) show a Yes/No prompt — defaults to No after 20 s.
+- Emergency stop: slam the mouse into a screen corner (pyautogui failsafe).
 
-`~/localdive/logs/<timestamp>.jsonl` — one JSON record per step (model reply +
-latency). `<timestamp>_shots/` holds the exact screenshots sent to the model.
+Logs: `logs/<timestamp>.jsonl` (one record per step + latency) and
+`logs/<timestamp>_shots/` (screenshots sent to the model).
+
+## 8 GB Macs
+
+RAM is auto-detected: ≤10 GB machines use `qwen2.5vl:3b` + `whisper-base` +
+4k context; larger ones use `qwen2.5vl:7b` + `whisper-small` + 8k.
+
+- Close heavy apps (browsers with many tabs) for speed.
+- Override via env vars if needed:
+  `LOCALDIVE_MODEL=qwen2.5vl:7b LOCALDIVE_WHISPER=mlx-community/whisper-small-mlx ./scripts/run.sh`
+  (7b will swap badly on 8 GB — the 3b default is intentional.)
+
+## Troubleshooting
+
+- **Screenshots blank / wallpaper-only** → Screen Recording not granted.
+- **Clicks and typing do nothing** → Accessibility not granted.
+- **Hotkeys dead** → Input Monitoring not granted (HUD buttons still work).
+- **Mic fails** → Microphone permission, or use the typed command box.
+- **`ollama serve` errors** → see `~/.localdive-ollama.log`.
 
 ## Layout
 
-- `localdive/config.py` — model, whisper repo, limits, hotkeys
-- `localdive/prompts.py` — system prompt (Qwen2.5-VL coordinate contract)
-- `localdive/screen.py` — capture, 28-multiple resizing, image→points mapping
-- `localdive/model.py` — pluggable backend interface; Ollama implementation
-- `localdive/actions.py` — action executor (clicks, typing via clipboard, etc.)
-- `localdive/agent.py` — the step loop, confirmations, logging
-- `localdive/voice.py` — recording + mlx-whisper transcription
-- `localdive/hud.py` — tkinter HUD + global hotkeys
-- `scripts/` — synthetic-screen generator + grounding evaluation
-- `tests/` — unit tests (`pytest tests`)
+- `localdive/config.py` — RAM detection, model/whisper selection, limits
+- `localdive/screen.py` — capture, 28-multiple resize, image→points mapping
+- `localdive/model.py` — pluggable backend (Ollama now; swappable)
+- `localdive/agent.py` / `actions.py` / `voice.py` / `hud.py` — loop, executor, Whisper, tkinter HUD
+- `scripts/` — `install.sh`, `run.sh`, eval utilities
+- `tests/` — `pytest tests`
