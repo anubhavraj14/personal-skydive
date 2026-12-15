@@ -42,8 +42,9 @@ def _normalize_actions(reply: dict) -> None:
 
 
 class OllamaBackend:
-    def __init__(self, model: str = config.MODEL):
+    def __init__(self, model: str = config.MODEL, timeout: int = 90):
         self.model = model
+        self.client = ollama.Client(timeout=timeout)
 
     def decide(self, task: str, history: List[str], image_png: bytes,
                img_w: int, img_h: int) -> dict:
@@ -53,7 +54,10 @@ class OllamaBackend:
             {"role": "system", "content": SYSTEM_PROMPT.format(w=img_w, h=img_h)},
             {"role": "user", "content": user, "images": [image_png]},
         ]
-        resp = self._chat(messages)
+        try:
+            resp = self._chat(messages)
+        except Exception as exc:
+            return {"error": f"model call failed: {exc}"}
         parsed = _extract_json(resp)
         if parsed is not None:
             _normalize_actions(parsed)
@@ -61,7 +65,10 @@ class OllamaBackend:
         # One retry asking for clean JSON.
         messages.append({"role": "assistant", "content": resp})
         messages.append({"role": "user", "content": "Reply with valid JSON only."})
-        resp2 = self._chat(messages)
+        try:
+            resp2 = self._chat(messages)
+        except Exception as exc:
+            return {"error": f"model call failed: {exc}"}
         parsed = _extract_json(resp2)
         if parsed is not None:
             _normalize_actions(parsed)
@@ -69,7 +76,7 @@ class OllamaBackend:
         return {"error": f"could not parse model output: {resp2[:300]!r}"}
 
     def _chat(self, messages) -> str:
-        r = ollama.chat(
+        r = self.client.chat(
             model=self.model,
             messages=messages,
             format="json",
@@ -79,9 +86,10 @@ class OllamaBackend:
         return r.message.content
 
     def warmup(self) -> None:
-        ollama.chat(
+        self.client.chat(
             model=self.model,
             messages=[{"role": "user", "content": "hi"}],
             keep_alive=config.KEEP_ALIVE,
-            options={"num_ctx": config.NUM_CTX},
+            options={"temperature": config.TEMPERATURE,
+                     "num_ctx": config.NUM_CTX},
         )

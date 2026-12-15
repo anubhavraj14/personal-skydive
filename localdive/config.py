@@ -12,7 +12,9 @@ HISTORY_STEPS = 8
 SETTLE_SECONDS = 0.4
 WAIT_CAP = 3.0
 CONFIRM_TIMEOUT = 20.0
-MAX_IMAGE_PIXELS = 1_000_000
+TASK_TIME_LIMIT = 180.0
+MAX_CONSECUTIVE_ERRORS = 2
+MAX_REPEAT_ACTION = 3
 MULTIPLE_OF = 28
 
 # Global hotkeys (pynput): Ctrl+Option+Space toggles recording, Esc stops a run.
@@ -46,6 +48,10 @@ def select_defaults(ram_bytes: int, env: dict) -> dict:
                         or ("mlx-community/whisper-base-mlx" if low_ram
                             else "mlx-community/whisper-small-mlx"),
         "NUM_CTX": 4096 if low_ram else 8192,
+        # Must stay above ~814k: below that floor Ollama's qwen2.5vl preprocessor
+        # upscales the image and the model answers in the UPSCALED pixel space,
+        # breaking coordinate mapping (measured: 980x644 sent -> ~1124x724 space).
+        "MAX_IMAGE_PIXELS": 850_000 if low_ram else 1_000_000,
     }
 
 
@@ -54,3 +60,4 @@ LOW_RAM = _sel["LOW_RAM"]
 MODEL = _sel["MODEL"]
 WHISPER_REPO = _sel["WHISPER_REPO"]
 NUM_CTX = _sel["NUM_CTX"]
+MAX_IMAGE_PIXELS = _sel["MAX_IMAGE_PIXELS"]

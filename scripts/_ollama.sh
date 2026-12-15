@@ -40,7 +40,8 @@ start_ollama() {
         return 0
     fi
     echo "Starting ollama serve (log: ~/.localdive-ollama.log)..."
-    nohup "$bin" serve >"$HOME/.localdive-ollama.log" 2>&1 &
+    OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 \
+        nohup "$bin" serve >"$HOME/.localdive-ollama.log" 2>&1 &
     for _ in $(seq 1 30); do
         if ollama_up; then
             echo "ollama serve is up"

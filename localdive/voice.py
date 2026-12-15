@@ -43,11 +43,25 @@ class Recorder:
 
 def transcribe(audio: np.ndarray) -> str:
     """Transcribe mono float32 audio with mlx-whisper. Returns text."""
+    import gc
     import mlx_whisper
+    import mlx.core as mx
     if audio.size == 0:
         return ""
-    result = mlx_whisper.transcribe(audio, path_or_hf_repo=config.WHISPER_REPO)
-    return result.get("text", "").strip()
+    try:
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=config.WHISPER_REPO)
+        return result.get("text", "").strip()
+    finally:
+        # Release MLX's Metal buffers promptly — matters on 8 GB machines.
+        mx.clear_cache()
+        gc.collect()
+
+
+def warmup() -> None:
+    """Pre-import mlx_whisper and load the model (transcribes 0.5 s of silence).
+    Call once from a background thread at startup."""
+    import mlx_whisper  # noqa: F401  (heavy import — do it off the main thread)
+    transcribe(np.zeros(int(SAMPLE_RATE * 0.5), dtype=np.float32))
 
 
 def load_wav(path: str) -> np.ndarray:

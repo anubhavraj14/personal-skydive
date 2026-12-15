@@ -1,4 +1,11 @@
-"""Always-on-top tkinter HUD. Owns the main thread; agent/voice run in threads."""
+"""Always-on-top tkinter HUD. Owns the main thread; agent/voice run in threads.
+
+Threading rule: NOTHING outside the main thread may touch tkinter objects or
+call root.after — tkinter on macOS aborts/deadlocks otherwise, and a blocked
+pynput event-tap callback freezes keyboard/mouse system-wide. Worker threads
+and pynput callbacks only do ui_q.put_nowait(...); _poll (main thread) applies
+them to the UI.
+"""
 
 import queue
 import subprocess
@@ -6,7 +13,7 @@ import threading
 import tkinter as tk
 
 from . import config
-from .agent import Agent
+from .agent import Agent, diag
 from .voice import Recorder, transcribe
 
 WIDTH = 360
@@ -21,13 +28,15 @@ class HUD:
         self._confirm_event = None
         self._confirm_result = False
         self._hotkey_listener = None
+        self._pressed = set()  # pynput keys currently held (hotkey thread only)
+        self.speech_ready = threading.Event()
 
         self.root = tk.Tk()
         self.root.title("LocalDive")
         self.root.attributes("-topmost", True)
         self.root.geometry(f"{WIDTH}x170+{self.root.winfo_screenwidth()-WIDTH-20}+40")
 
-        self.status = tk.StringVar(value="Idle")
+        self.status = tk.StringVar(value="Loading speech model…")
         self.task_var = tk.StringVar(value="")
         self.thought = tk.StringVar(value="")
         self.last_action = tk.StringVar(value="")
@@ -65,22 +74,53 @@ class HUD:
 
         self.root.after(100, self._poll)
         self._setup_hotkeys()
+        threading.Thread(target=self._warm_speech, daemon=True).start()
+
+    def _warm_speech(self):
+        from . import voice
+        diag("speech model warmup start")
+        try:
+            voice.warmup()
+        except Exception as exc:
+            diag(f"speech model warmup failed: {exc}")
+        self.speech_ready.set()
+        diag("speech model ready")
+        self.ui_q.put(("status", "Idle"))
 
     # ---------- hotkeys ----------
+    # pynput callbacks run on the CGEventTap thread. They must do the absolute
+    # minimum: update the pressed set and enqueue. Any Tk call or blocking work
+    # here stalls ALL system input.
+    def _hk_press(self, key):
+        try:
+            from pynput import keyboard
+            self._pressed.add(key)
+            if key == keyboard.Key.space and (
+                    keyboard.Key.ctrl in self._pressed
+                    or keyboard.Key.ctrl_l in self._pressed
+                    or keyboard.Key.ctrl_r in self._pressed) and (
+                    keyboard.Key.alt in self._pressed
+                    or keyboard.Key.alt_l in self._pressed
+                    or keyboard.Key.alt_r in self._pressed
+                    or keyboard.Key.alt_gr in self._pressed):
+                self.ui_q.put_nowait(("hotkey_record", None))
+            elif key == keyboard.Key.esc:
+                self.ui_q.put_nowait(("hotkey_stop", None))
+        except Exception:
+            pass
+
+    def _hk_release(self, key):
+        try:
+            self._pressed.discard(key)
+        except Exception:
+            pass
+
     def _setup_hotkeys(self):
         try:
             from pynput import keyboard
-
-            def on_record():
-                self.root.after(0, self.toggle_record)
-
-            def on_stop():
-                self.root.after(0, self.stop_agent)
-
-            self._hotkey_listener = keyboard.GlobalHotKeys({
-                "<ctrl>+<alt>+<space>": on_record,
-                "<esc>": on_stop,
-            })
+            self._hotkey_listener = keyboard.Listener(
+                on_press=self._hk_press, on_release=self._hk_release)
+            self._hotkey_listener.daemon = True
             self._hotkey_listener.start()
         except Exception:
             self._hotkey_listener = None
@@ -112,6 +152,17 @@ class HUD:
                         self.start_task(payload)
                     else:
                         self.status.set("Idle")
+                elif kind == "hotkey_record":
+                    self.toggle_record()
+                elif kind == "hotkey_stop":
+                    # Only stop a running agent; never swallow Esc otherwise.
+                    if self.agent is not None and self.agent.is_alive():
+                        self.stop_agent()
+                elif kind == "confirm_show":
+                    self.confirm_label.config(text="Allow: " + payload + "?")
+                    self.confirm_row.pack(fill="x", padx=8, pady=4)
+                elif kind == "confirm_hide":
+                    self.confirm_row.pack_forget()
         except queue.Empty:
             pass
         self.root.after(100, self._poll)
@@ -124,21 +175,30 @@ class HUD:
             except Exception as exc:
                 self.status.set(f"Mic error: {exc}")
                 return
+            diag("listening started")
             self.status.set("Listening")
             self.talk_btn.config(text="Stop & run")
         else:
-            audio = self.recorder.stop()
+            # recorder.stop() can block on the audio stream — keep it OFF the
+            # main thread; the worker stops the stream, then transcribes.
             self.talk_btn.config(text="Hold to talk")
             self.status.set("Transcribing")
             threading.Thread(target=self._transcribe_worker,
-                             args=(audio,), daemon=True).start()
+                             daemon=True).start()
 
-    def _transcribe_worker(self, audio):
+    def _transcribe_worker(self):
+        audio = self.recorder.stop()
+        diag(f"listening stopped ({audio.size/16000:.1f}s of audio)")
+        # If a voice command arrived before the model finished loading, wait
+        # here — never on the main thread.
+        self.speech_ready.wait()
+        diag("transcribe start")
         try:
             text = transcribe(audio)
         except Exception as exc:
             text = ""
             self.ui_q.put(("error", f"transcription failed: {exc}"))
+        diag(f"transcribe done: {text!r}")
         self.ui_q.put(("transcript", text))
 
     # ---------- agent ----------
@@ -161,17 +221,13 @@ class HUD:
 
     # ---------- risky confirmation ----------
     def ask_confirm(self, description: str) -> bool:
+        """Called from the agent thread; the dialog itself is shown via queue."""
         self._confirm_event = threading.Event()
         self._confirm_result = False
-
-        def show():
-            self.confirm_label.config(text="Allow: " + description + "?")
-            self.confirm_row.pack(fill="x", padx=8, pady=4)
-        self.root.after(0, show)
+        self.ui_q.put(("confirm_show", description))
         subprocess.Popen(["say", f"Should I {description}?"])
         got = self._confirm_event.wait(timeout=config.CONFIRM_TIMEOUT)
-        self.root.after(0, self.confirm_row.pack_forget)
-        ev = self._confirm_event
+        self.ui_q.put(("confirm_hide", None))
         self._confirm_event = None
         return got and self._confirm_result
 

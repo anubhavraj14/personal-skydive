@@ -173,3 +173,104 @@ def test_normalize_actions_leaves_good_ones():
     r = {"actions": [{"type": "click", "x": 5, "y": 6}]}
     _normalize_actions(r)
     assert r["actions"][0] == {"type": "click", "x": 5, "y": 6}
+
+
+# ---- hotkey handler only enqueues (no Tk calls) ----
+
+def _bare_hud():
+    """HUD instance without Tk created — handler must not need it."""
+    import queue
+    from localdive.hud import HUD
+    h = HUD.__new__(HUD)
+    h.ui_q = queue.Queue()
+    h._pressed = set()
+    return h
+
+def test_hk_esc_enqueues_stop():
+    from pynput import keyboard
+    h = _bare_hud()
+    h._hk_press(keyboard.Key.esc)
+    assert h.ui_q.get_nowait() == ("hotkey_stop", None)
+    assert h.ui_q.empty()
+
+def test_hk_ctrl_alt_space_enqueues_record():
+    from pynput import keyboard
+    h = _bare_hud()
+    h._hk_press(keyboard.Key.ctrl_l)
+    h._hk_press(keyboard.Key.alt_l)
+    h._hk_press(keyboard.Key.space)
+    assert h.ui_q.get_nowait() == ("hotkey_record", None)
+    h._hk_release(keyboard.Key.space)
+    h._hk_release(keyboard.Key.alt_l)
+    assert keyboard.Key.space not in h._pressed
+
+def test_hk_space_alone_no_record():
+    from pynput import keyboard
+    h = _bare_hud()
+    h._hk_press(keyboard.Key.space)
+    assert h.ui_q.empty()
+
+
+# ---- agent abort guards ----
+
+import queue as _queue
+import localdive.agent as agent_mod
+
+
+class _FakeBackend:
+    def __init__(self, replies):
+        self.replies = list(replies)
+    def decide(self, *a, **k):
+        return self.replies.pop(0) if self.replies else {"thought": "", "actions": []}
+
+
+def _make_agent(monkeypatch, backend):
+    monkeypatch.setattr(agent_mod, "capture_screen", lambda w, h: b"png")
+    monkeypatch.setattr(agent_mod, "screen_size_points", lambda: (1512, 982))
+    monkeypatch.setattr(agent_mod, "speak", lambda t: None)
+    monkeypatch.setattr(agent_mod.config, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(agent_mod, "fast_path", lambda t: None)
+    monkeypatch.setattr(agent_mod.actions, "execute",
+                        lambda a, *g: "click (1,1)")
+    q = _queue.Queue()
+    ag = agent_mod.Agent("test task", backend, q, lambda d: True)
+    return ag, q
+
+
+def _drain(q):
+    out = []
+    while True:
+        try:
+            out.append(q.get_nowait())
+        except _queue.Empty:
+            return out
+
+
+def test_repeat_action_aborts(monkeypatch):
+    reply = {"thought": "same", "actions": [{"type": "click", "x": 1, "y": 1}]}
+    ag, q = _make_agent(monkeypatch, _FakeBackend([dict(reply) for _ in range(10)]))
+    ag.run()
+    dones = [p for k, p in _drain(q) if k == "done"]
+    assert any("stuck repeating" in d for d in dones), dones
+
+def test_two_consecutive_errors_abort(monkeypatch):
+    backend = _FakeBackend([{"error": "timeout"}, {"error": "timeout"}])
+    ag, q = _make_agent(monkeypatch, backend)
+    ag.run()
+    dones = [p for k, p in _drain(q) if k == "done"]
+    assert any("not responding" in d for d in dones), dones
+
+
+# ---- low-ram image budget ----
+
+def test_low_ram_image_pixels():
+    from localdive.config import select_defaults
+    assert select_defaults(8 * 1024**3, {})["MAX_IMAGE_PIXELS"] == 850_000
+    assert select_defaults(18 * 1024**3, {})["MAX_IMAGE_PIXELS"] == 1_000_000
+
+def test_low_ram_image_sizes():
+    for sw, sh in [(1440, 900), (1512, 982)]:
+        w, h = model_image_size(sw, sh, max_pixels=850_000)
+        assert w % 28 == 0 and h % 28 == 0
+        assert w * h <= 850_000
+        assert abs(w / h - sw / sh) < 0.12

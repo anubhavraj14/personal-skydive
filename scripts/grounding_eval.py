@@ -1,6 +1,7 @@
 """Run synthetic screens through the real resize+model+mapping pipeline."""
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,8 +25,9 @@ def main():
     truth = json.loads((SCREENS / "truth.json").read_text())
     backend = OllamaBackend()
     screen_w, screen_h = 1512, 982
-    img_w, img_h = model_image_size(screen_w, screen_h)
-    print(f"model image space: {img_w}x{img_h}")
+    max_px = int(os.environ.get("LD_EVAL_PIXELS", "1000000"))
+    img_w, img_h = model_image_size(screen_w, screen_h, max_pixels=max_px)
+    print(f"model image space: {img_w}x{img_h} (max_pixels={max_px})")
 
     for fname, (task, key) in TASKS.items():
         png = load_image_resized(str(SCREENS / fname), img_w, img_h)

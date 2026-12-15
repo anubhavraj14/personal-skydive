@@ -2,6 +2,7 @@
 
 import json
 import re
+import resource
 import subprocess
 import threading
 import time
@@ -13,6 +14,20 @@ from .screen import capture_screen, model_image_size, screen_size_points
 FAST_PATH = re.compile(r"^\s*(open|launch|start)\s+(.+?)\s*$", re.IGNORECASE)
 
 LOG_DIR = config.LOG_DIR
+
+
+def _stamp() -> str:
+    return time.strftime("%H:%M:%S")
+
+
+def diag(msg: str) -> None:
+    """One-line progress marker on stdout so a hang has a last-known location."""
+    print(f"[{_stamp()}] {msg}", flush=True)
+
+
+def rss_bytes() -> int:
+    """Process peak RSS (bytes on macOS)."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 
 def fast_path(task: str) -> Optional[str]:
@@ -57,48 +72,71 @@ class Agent(threading.Thread):
     def _history(self, entries: List[str]) -> List[str]:
         return entries[-config.HISTORY_STEPS:]
 
+    def _finish(self, msg: str, say_it: bool = True):
+        self.ui.put(("status", "Done"))
+        self.ui.put(("done", msg))
+        diag(f"task ended: {msg}")
+        if say_it:
+            speak(msg)
+
     def run(self):
         try:
             self._run()
         except Exception as exc:
             self.ui.put(("error", f"{type(exc).__name__}: {exc}"))
             self.ui.put(("status", "Done"))
+            diag(f"task crashed: {type(exc).__name__}: {exc}")
 
     def _run(self):
+        diag(f"task start: {self.task!r} (model={config.MODEL}, rss={rss_bytes()//2**20}MB)")
         name = fast_path(self.task)
         if name:
-            self.ui.put(("status", "Done"))
-            self.ui.put(("done", f"Opened {name}."))
             self._log({"fast_path": self.task})
-            speak(f"Opened {name}")
+            self._finish(f"Opened {name}.")
             return
 
         screen_w, screen_h = screen_size_points()
         img_w, img_h = model_image_size(screen_w, screen_h)
+        diag(f"screen {screen_w}x{screen_h}pt -> model image {img_w}x{img_h}px")
         history: List[str] = []
+        started = time.time()
+        consecutive_errors = 0
+        last_descs = ""
+        repeat_count = 0
 
         for step in range(1, config.MAX_STEPS + 1):
             if self.stop_flag.is_set():
-                self.ui.put(("status", "Done"))
+                self._finish("Stopped.", say_it=False)
+                return
+            if time.time() - started > config.TASK_TIME_LIMIT:
+                self._finish("Reached the time limit.")
                 return
             self.ui.put(("status", "Thinking"))
             t0 = time.time()
             png = capture_screen(img_w, img_h)
-            shot_path = self.shot_dir / f"step{step}.png"
-            shot_path.write_bytes(png)
+            shot_ms = (time.time() - t0) * 1000
+            (self.shot_dir / f"step{step}.png").write_bytes(png)
+            t1 = time.time()
             reply = self.backend.decide(self.task, self._history(history),
                                         png, img_w, img_h)
-            latency = time.time() - t0
+            model_ms = (time.time() - t1) * 1000
+            diag(f"step {step}: shot={shot_ms:.0f}ms model={model_ms:.0f}ms "
+                 f"rss={rss_bytes()//2**20}MB")
 
-            record = {"step": step, "latency_s": round(latency, 2),
-                      "reply": reply}
-            self._log(record)
+            self._log({"step": step, "shot_ms": round(shot_ms),
+                       "model_ms": round(model_ms), "rss_mb": rss_bytes() // 2**20,
+                       "reply": reply})
 
             if "error" in reply:
-                history.append(f"step {step}: parse error: {reply['error'][:200]}")
-                self.ui.put(("step", {"thought": "model output parse error",
-                                      "action": "retrying next step"}))
+                consecutive_errors += 1
+                history.append(f"step {step}: model error: {reply['error'][:200]}")
+                if consecutive_errors >= config.MAX_CONSECUTIVE_ERRORS:
+                    self._finish("Model too slow / not responding — check RAM.")
+                    return
+                self.ui.put(("step", {"thought": "model error",
+                                      "action": reply["error"][:80]}))
                 continue
+            consecutive_errors = 0
 
             thought = reply.get("thought", "")
             acts = [a for a in reply.get("actions", [])
@@ -126,14 +164,23 @@ class Agent(threading.Thread):
                 except Exception as exc:
                     descs.append(f"error in {actions.describe(act)}: {exc}")
                 time.sleep(config.SETTLE_SECONDS)
-            history.append(
-                f"step {step}: thought={thought} actions={descs}"
-                + (f" ({dropped} malformed/overflow actions dropped)" if dropped else ""))
+            diag(f"step {step} actions: {descs}")
+            step_summary = f"step {step}: thought={thought} actions={descs}"
+            if dropped:
+                step_summary += f" ({dropped} malformed/overflow actions dropped)"
+            history.append(step_summary)
+
             if done_msg is not None:
-                self.ui.put(("status", "Done"))
-                self.ui.put(("done", done_msg))
-                speak(done_msg)
+                self._finish(done_msg)
                 return
-        self.ui.put(("status", "Done"))
-        self.ui.put(("done", "Reached step limit."))
-        speak("Reached the step limit.")
+
+            this_descs = ",".join(actions.describe(a) for a in acts)
+            if this_descs and this_descs == last_descs:
+                repeat_count += 1
+            else:
+                repeat_count = 1 if this_descs else 0
+            last_descs = this_descs
+            if repeat_count >= config.MAX_REPEAT_ACTION:
+                self._finish("I seem to be stuck repeating the same action.")
+                return
+        self._finish("Reached the step limit.")
