@@ -20,7 +20,7 @@ echo "uv: $(uv --version)"
 
 # --- ollama ---
 # shellcheck source=_ollama.sh
-. "$(dirname "$0")/_ollama.sh"
+. scripts/_ollama.sh
 OLLAMA_BIN="$(ensure_ollama_app)"
 echo "ollama: $OLLAMA_BIN"
 start_ollama "$OLLAMA_BIN"
