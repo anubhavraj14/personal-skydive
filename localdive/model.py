@@ -1,0 +1,75 @@
+"""Pluggable model backend. Currently: Ollama + Qwen2.5-VL."""
+
+import json
+import re
+from typing import List, Optional
+
+import ollama
+
+from . import config
+from .prompts import SYSTEM_PROMPT, USER_PROMPT
+
+
+def _extract_json(text: str) -> Optional[dict]:
+    """Best-effort JSON object extraction from model output."""
+    text = text.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    # Strip markdown fences.
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    candidate = m.group(1) if m else None
+    if candidate is None:
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        candidate = m.group(0) if m else None
+    if candidate:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+class OllamaBackend:
+    def __init__(self, model: str = config.MODEL):
+        self.model = model
+
+    def decide(self, task: str, history: List[str], image_png: bytes,
+               img_w: int, img_h: int) -> dict:
+        """Return {"thought": str, "actions": [..]} or {"error": str}."""
+        user = USER_PROMPT.format(task=task, history="\n".join(history) or "(none)")
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT.format(w=img_w, h=img_h)},
+            {"role": "user", "content": user, "images": [image_png]},
+        ]
+        resp = self._chat(messages)
+        parsed = _extract_json(resp)
+        if parsed is not None:
+            return parsed
+        # One retry asking for clean JSON.
+        messages.append({"role": "assistant", "content": resp})
+        messages.append({"role": "user", "content": "Reply with valid JSON only."})
+        resp2 = self._chat(messages)
+        parsed = _extract_json(resp2)
+        if parsed is not None:
+            return parsed
+        return {"error": f"could not parse model output: {resp2[:300]!r}"}
+
+    def _chat(self, messages) -> str:
+        r = ollama.chat(
+            model=self.model,
+            messages=messages,
+            format="json",
+            keep_alive=config.KEEP_ALIVE,
+            options={"temperature": config.TEMPERATURE, "num_ctx": config.NUM_CTX},
+        )
+        return r.message.content
+
+    def warmup(self) -> None:
+        ollama.chat(
+            model=self.model,
+            messages=[{"role": "user", "content": "hi"}],
+            keep_alive=config.KEEP_ALIVE,
+            options={"num_ctx": 512},
+        )

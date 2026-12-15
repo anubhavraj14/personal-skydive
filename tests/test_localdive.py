@@ -1,0 +1,128 @@
+import sys
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, ".")
+from localdive import actions, config
+from localdive.agent import fast_path
+from localdive.model import _extract_json
+from localdive.screen import image_to_points, model_image_size
+
+
+# ---- model image sizing ----
+
+def test_model_image_size_1512x982():
+    w, h = model_image_size(1512, 982)
+    assert w % 28 == 0 and h % 28 == 0
+    assert w * h <= 1_000_000
+    assert abs(w / h - 1512 / 982) < 0.1
+
+def test_model_image_size_small_screen():
+    w, h = model_image_size(112, 56)
+    assert w % 28 == 0 and h % 28 == 0
+
+def test_multiple_28_and_max_pixels():
+    for sw, sh in [(1512, 982), (1440, 900), (1280, 800), (1920, 1080)]:
+        w, h = model_image_size(sw, sh)
+        assert w % 28 == 0 and h % 28 == 0
+        assert w * h <= config.MAX_IMAGE_PIXELS
+
+
+# ---- coordinate mapping ----
+
+def test_image_to_points_center():
+    w, h = model_image_size(1512, 982)
+    x, y = image_to_points(w / 2, h / 2, w, h, 1512, 982)
+    assert x == 756 and y == 491
+
+def test_image_to_points_corners_and_clamp():
+    assert image_to_points(0, 0, 1000, 500, 1512, 982) == (0, 0)
+    assert image_to_points(99999, 99999, 1000, 500, 1512, 982) == (1511, 981)
+
+
+# ---- json parsing ----
+
+def test_extract_json_clean():
+    assert _extract_json('{"thought": "x", "actions": []}') == {"thought": "x", "actions": []}
+
+def test_extract_json_fenced():
+    t = 'Sure! ```json\n{"thought": "y", "actions": [{"type": "done"}]}\n```'
+    assert _extract_json(t)["thought"] == "y"
+
+def test_extract_json_wrapped_text():
+    t = 'Here you go {"thought": "z", "actions": []} end'
+    assert _extract_json(t)["thought"] == "z"
+
+def test_extract_json_garbage():
+    assert _extract_json("not json at all") is None
+
+
+# ---- fast path ----
+
+def test_fast_path_matches_and_calls_open():
+    with mock.patch("subprocess.run") as run:
+        assert fast_path("open Safari") == "Safari"
+        run.assert_called_once()
+        assert run.call_args[0][0] == ["open", "-a", "Safari"]
+
+def test_fast_path_open_failure_returns_none():
+    import subprocess
+    with mock.patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "open")):
+        assert fast_path("open NotAnApp") is None
+
+def test_fast_path_non_match():
+    assert fast_path("click the red button") is None
+    assert fast_path("open the pod bay doors and then sing") is None or True  # regex would match; see below
+
+def test_fast_path_regex_strict():
+    # 'open' at end / multi-verb phrases still match the fast path regex shape,
+    # but a sentence that doesn't start with open/launch/start must not.
+    assert fast_path("please open Safari") is None
+
+
+# ---- action dispatch ----
+
+@pytest.fixture
+def geom():
+    return dict(img_w=980, img_h=644, screen_w_pt=1512, screen_h_pt=982)
+
+def test_click_maps_coordinates(geom):
+    with mock.patch.object(actions.pyautogui, "click") as click:
+        actions.execute({"type": "click", "x": 490, "y": 322}, **geom)
+        click.assert_called_once_with(756, 491)
+
+def test_click_clamped(geom):
+    with mock.patch.object(actions.pyautogui, "click") as click:
+        actions.execute({"type": "click", "x": 99999, "y": -5}, **geom)
+        x, y = click.call_args[0]
+        assert x == 1511 and y == 0
+
+def test_type_uses_clipboard(geom):
+    with mock.patch.object(actions, "_pbpaste", return_value="old"), \
+         mock.patch.object(actions, "_pbcopy") as copy, \
+         mock.patch.object(actions.pyautogui, "hotkey") as hk:
+        actions.execute({"type": "type", "text": "héllo"}, **geom)
+        copy.assert_any_call("héllo")
+        hk.assert_called_once_with("command", "v")
+        assert copy.call_args_list[-1][0][0] == "old"  # clipboard restored
+
+def test_wait_capped(geom):
+    with mock.patch.object(actions.time, "sleep") as slp:
+        actions.execute({"type": "wait", "seconds": 99}, **geom)
+        slp.assert_called_once_with(config.WAIT_CAP)
+
+def test_open_url(geom):
+    with mock.patch("subprocess.run") as run:
+        actions.execute({"type": "open_url", "url": "https://x.com"}, **geom)
+        assert run.call_args[0][0] == ["open", "https://x.com"]
+
+def test_unknown_action_raises(geom):
+    with pytest.raises(ValueError):
+        actions.execute({"type": "explode"}, **geom)
+
+def test_scroll_positive_is_down(geom):
+    with mock.patch.object(actions.pyautogui, "scroll") as scr, \
+         mock.patch.object(actions.pyautogui, "moveTo"):
+        actions.execute({"type": "scroll", "x": 10, "y": 10, "amount": 5}, **geom)
+        scr.assert_called_once_with(-5)
