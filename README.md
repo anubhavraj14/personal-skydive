@@ -59,6 +59,7 @@ RAM is auto-detected: ≤10 GB machines use `qwen2.5vl:3b` + `whisper-base` +
 - **Hotkeys dead** → Input Monitoring not granted (HUD buttons still work).
 - **Mic fails** → Microphone permission, or use the typed command box.
 - **`ollama serve` errors** → see `~/.localdive-ollama.log`.
+- **Mac freezes / beachball after a command** → run `LOCALDIVE_NO_HOTKEYS=1 ./scripts/run.sh` (disables the global key listener; use the HUD buttons). The terminal prints a timestamped line per phase — the last line shows where it hung.
 
 ## Layout
 

@@ -7,6 +7,7 @@ and pynput callbacks only do ui_q.put_nowait(...); _poll (main thread) applies
 them to the UI.
 """
 
+import os
 import queue
 import subprocess
 import threading
@@ -116,6 +117,9 @@ class HUD:
             pass
 
     def _setup_hotkeys(self):
+        if os.environ.get("LOCALDIVE_NO_HOTKEYS"):
+            diag("global hotkeys disabled (LOCALDIVE_NO_HOTKEYS)")
+            return
         try:
             from pynput import keyboard
             self._hotkey_listener = keyboard.Listener(
