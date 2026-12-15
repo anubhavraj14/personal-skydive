@@ -71,5 +71,5 @@ class OllamaBackend:
             model=self.model,
             messages=[{"role": "user", "content": "hi"}],
             keep_alive=config.KEEP_ALIVE,
-            options={"num_ctx": 512},
+            options={"num_ctx": config.NUM_CTX},
         )
