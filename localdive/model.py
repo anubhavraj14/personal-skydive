@@ -9,6 +9,32 @@ import ollama
 from . import config
 from .prompts import SYSTEM_PROMPT, USER_PROMPT
 
+ACTION_TYPES = ["open_app", "open_url", "click", "double_click", "right_click",
+                "type", "hotkey", "press", "scroll", "wait", "done"]
+
+# Grammar-constrained output: Ollama only lets the model emit JSON matching this,
+# so small models can't produce malformed actions like ["open_app", "name"].
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "thought": {"type": "string"},
+        "actions": {"type": "array", "minItems": 1, "maxItems": 3, "items": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string", "enum": ACTION_TYPES},
+                "x": {"type": "integer"}, "y": {"type": "integer"},
+                "name": {"type": "string"}, "url": {"type": "string"},
+                "text": {"type": "string"}, "key": {"type": "string"},
+                "keys": {"type": "array", "items": {"type": "string"}},
+                "amount": {"type": "integer"}, "seconds": {"type": "number"},
+                "message": {"type": "string"}, "risky": {"type": "boolean"},
+            },
+            "required": ["type"],
+        }},
+    },
+    "required": ["thought", "actions"],
+}
+
 
 def _extract_json(text: str) -> Optional[dict]:
     """Best-effort JSON object extraction from model output."""
@@ -79,7 +105,7 @@ class OllamaBackend:
         r = self.client.chat(
             model=self.model,
             messages=messages,
-            format="json",
+            format=REPLY_SCHEMA,
             keep_alive=config.KEEP_ALIVE,
             options={"temperature": config.TEMPERATURE, "num_ctx": config.NUM_CTX},
         )

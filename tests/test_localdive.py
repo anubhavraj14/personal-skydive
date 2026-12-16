@@ -1,3 +1,4 @@
+from pathlib import Path
 import sys
 from unittest import mock
 
@@ -5,7 +6,7 @@ import pytest
 
 sys.path.insert(0, ".")
 from localdive import actions, config
-from localdive.agent import fast_path
+from localdive.intents import fast_path
 from localdive.model import _extract_json
 from localdive.screen import image_to_points, model_image_size
 
@@ -60,25 +61,45 @@ def test_extract_json_garbage():
 
 # ---- fast path ----
 
-def test_fast_path_matches_and_calls_open():
-    with mock.patch("subprocess.run") as run:
-        assert fast_path("open Safari") == "Safari"
-        run.assert_called_once()
-        assert run.call_args[0][0] == ["open", "-a", "Safari"]
+APPS = [Path(p) for p in ["/Applications/Google Chrome.app", "/Applications/Safari.app",
+                          "/System/Applications/Notes.app", "/Applications/Visual Studio Code.app"]]
 
-def test_fast_path_open_failure_returns_none():
-    import subprocess
-    with mock.patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "open")):
-        assert fast_path("open NotAnApp") is None
+@pytest.fixture
+def fake_apps(monkeypatch):
+    from localdive import intents
+    monkeypatch.setattr(intents, "installed_apps", lambda: iter(APPS))
+    calls = []
+    monkeypatch.setattr(intents, "_open", lambda *a: calls.append(a) or True)
+    return calls
 
-def test_fast_path_non_match():
+def test_resolve_app_fuzzy(fake_apps):
+    from localdive.intents import resolve_app
+    assert resolve_app("chrome") == "/Applications/Google Chrome.app"
+    assert resolve_app("Safari") == "/Applications/Safari.app"
+    assert resolve_app("vscode") is None
+    assert resolve_app("visual studio code") == "/Applications/Visual Studio Code.app"
+    assert resolve_app("photoshop") is None
+
+def test_fast_path_open_app(fake_apps):
+    assert fast_path("Open Chrome.") == "Opened Google Chrome."
+    assert fake_apps == [("-a", "/Applications/Google Chrome.app")]
+
+def test_fast_path_open_and_search(fake_apps):
+    assert fast_path("open Safari and search for weather in Delhi") == "Searched weather in delhi in Safari."
+    assert fake_apps[0][2].endswith("q=weather+in+delhi")
+    assert fast_path("Open Safari. Search for weather in Delhi.") == "Searched weather in delhi in Safari."
+    assert fast_path("open chrome, and google cats") == "Searched cats in Google Chrome."
+
+def test_fast_path_search_and_url(fake_apps):
+    assert fast_path("search for cheap flights") == "Searched for cheap flights."
+    assert fast_path("go to youtube.com") == "Opened https://youtube.com."
+
+def test_fast_path_falls_back_to_model(fake_apps):
+    assert fast_path("open photoshop") is None
     assert fast_path("click the red button") is None
-    assert fast_path("open the pod bay doors and then sing") is None or True  # regex would match; see below
-
-def test_fast_path_regex_strict():
-    # 'open' at end / multi-verb phrases still match the fast path regex shape,
-    # but a sentence that doesn't start with open/launch/start must not.
+    assert fast_path("open notes and write a shopping list") is None
     assert fast_path("please open Safari") is None
+    assert fake_apps == []
 
 
 # ---- action dispatch ----

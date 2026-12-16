@@ -7,6 +7,9 @@ from . import config
 
 SAMPLE_RATE = 16000
 SILENCE_PEAK = 0.02
+# Biases Whisper toward command vocabulary ("Open Safari", not "O pensafari").
+COMMAND_HINT = ("Open Safari. Open Google Chrome. Search for the weather. "
+                "Go to youtube.com. Click the button. Type hello.")
 
 
 class Recorder:
@@ -59,7 +62,8 @@ def transcribe(audio: np.ndarray) -> str:
     if audio.size < SAMPLE_RATE * 0.3 or float(np.abs(audio).max()) < SILENCE_PEAK:
         return ""
     try:
-        result = mlx_whisper.transcribe(audio, path_or_hf_repo=config.WHISPER_REPO)
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=config.WHISPER_REPO,
+                                        initial_prompt=COMMAND_HINT)
         return result.get("text", "").strip()
     finally:
         # Release MLX's Metal buffers promptly — matters on 8 GB machines.

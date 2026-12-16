@@ -34,7 +34,9 @@ System Settings → Privacy & Security, then restart the terminal:
 - **Hold to talk** button or `Ctrl+Option+Space` (press to start, press again to
   stop and run the task). Or type a command in the entry box + Enter.
 - `Stop` button or `Esc` cancels a running task.
-- "open X" / "launch X" / "start X" take a fast path and skip the model.
+- Instant commands (no model, work even on slow Macs): "open Chrome" (fuzzy app
+  names), "open Safari and search for …", "search for …", "go to youtube.com".
+  Everything else goes to the vision model.
 - Actions the model marks as **risky** (sending messages, purchases, deleting
   data…) show a Yes/No prompt — defaults to No after 20 s.
 - Emergency stop: slam the mouse into a screen corner (pyautogui failsafe).

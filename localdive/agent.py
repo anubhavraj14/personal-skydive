@@ -1,7 +1,6 @@
 """Agent loop: screenshot -> model -> confirm -> act -> repeat."""
 
 import json
-import re
 import resource
 import subprocess
 import threading
@@ -9,9 +8,8 @@ import time
 from typing import Callable, List, Optional
 
 from . import actions, config
+from .intents import fast_path
 from .screen import capture_screen, model_image_size, screen_size_points
-
-FAST_PATH = re.compile(r"^\s*(open|launch|start)\s+(.+?)\s*$", re.IGNORECASE)
 
 LOG_DIR = config.LOG_DIR
 
@@ -28,20 +26,6 @@ def diag(msg: str) -> None:
 def rss_bytes() -> int:
     """Process peak RSS (bytes on macOS)."""
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-
-
-def fast_path(task: str) -> Optional[str]:
-    """'open X' handled without the model. Returns app name or None."""
-    m = FAST_PATH.match(task)
-    if not m:
-        return None
-    name = m.group(2)
-    try:
-        subprocess.run(["open", "-a", name], check=True,
-                       capture_output=True, timeout=10)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return None
-    return name
 
 
 def speak(text: str) -> None:
@@ -89,10 +73,10 @@ class Agent(threading.Thread):
 
     def _run(self):
         diag(f"task start: {self.task!r} (model={config.MODEL}, rss={rss_bytes()//2**20}MB)")
-        name = fast_path(self.task)
-        if name:
-            self._log({"fast_path": self.task})
-            self._finish(f"Opened {name}.")
+        msg = fast_path(self.task)
+        if msg:
+            self._log({"fast_path": self.task, "result": msg})
+            self._finish(msg)
             return
 
         screen_w, screen_h = screen_size_points()
@@ -127,6 +111,10 @@ class Agent(threading.Thread):
                        "model_ms": round(model_ms), "rss_mb": rss_bytes() // 2**20,
                        "reply": reply})
 
+            acts = [a for a in reply.get("actions", [])
+                    if isinstance(a, dict) and isinstance(a.get("type"), str)][:3]
+            if not acts and "error" not in reply:
+                reply = {"error": f"reply had no valid actions: {str(reply)[:150]}"}
             if "error" in reply:
                 consecutive_errors += 1
                 history.append(f"step {step}: model error: {reply['error'][:200]}")
@@ -139,8 +127,6 @@ class Agent(threading.Thread):
             consecutive_errors = 0
 
             thought = reply.get("thought", "")
-            acts = [a for a in reply.get("actions", [])
-                    if isinstance(a, dict) and isinstance(a.get("type"), str)][:3]
             dropped = len(reply.get("actions", [])) - len(acts)
             self.ui.put(("step", {"thought": thought,
                                   "action": actions.describe(acts[0]) if acts else "—"}))
