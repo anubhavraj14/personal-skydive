@@ -200,40 +200,47 @@ def test_normalize_actions_leaves_good_ones():
     assert r["actions"][0] == {"type": "click", "x": 5, "y": 6}
 
 
-# ---- hotkey handler only enqueues (no Tk calls) ----
+# ---- UIState reducer ----
 
-def _bare_hud():
-    """HUD instance without Tk created — handler must not need it."""
-    import queue
-    from localdive.hud import HUD
-    h = HUD.__new__(HUD)
-    h.ui_q = queue.Queue()
-    h._pressed = set()
-    return h
+from localdive.ui import state as st
 
-def test_hk_esc_enqueues_stop():
-    from pynput import keyboard
-    h = _bare_hud()
-    h._hk_press(keyboard.Key.esc)
-    assert h.ui_q.get_nowait() == ("hotkey_stop", None)
-    assert h.ui_q.empty()
 
-def test_hk_ctrl_alt_space_enqueues_record():
-    from pynput import keyboard
-    h = _bare_hud()
-    h._hk_press(keyboard.Key.ctrl_l)
-    h._hk_press(keyboard.Key.alt_l)
-    h._hk_press(keyboard.Key.space)
-    assert h.ui_q.get_nowait() == ("hotkey_record", None)
-    h._hk_release(keyboard.Key.space)
-    h._hk_release(keyboard.Key.alt_l)
-    assert keyboard.Key.space not in h._pressed
+def test_state_warming_to_idle():
+    s = st.UIState()
+    assert s.mode == st.WARMING
+    s.apply("speech_ready", None)
+    assert s.mode == st.IDLE and "LocalDive" in s.text
 
-def test_hk_space_alone_no_record():
-    from pynput import keyboard
-    h = _bare_hud()
-    h._hk_press(keyboard.Key.space)
-    assert h.ui_q.empty()
+
+def test_state_task_flow():
+    s = st.UIState()
+    s.apply("speech_ready", None)
+    s.apply("task_started", "do a thing")
+    assert s.task_running and s.mode == st.THINKING and s.text == "do a thing"
+    s.apply("plan", ["Open Safari", "Type: hi"])
+    assert s.mode == st.PLANNING and s.step_n == 2
+    s.apply("plan_step", {"i": 2, "n": 2, "step": "Type: hi"})
+    assert s.step_i == 2 and "Step 2/2" in s.text
+    s.apply("step", {"thought": "typing now", "action": "type 'hi'"})
+    assert s.caption == "typing now" and s.text == "type 'hi'"
+    s.apply("done", "All set.")
+    assert s.mode == st.DONE and not s.task_running
+
+
+def test_state_confirm_flow():
+    s = st.UIState()
+    s.apply("task_started", "send mail")
+    s.apply("confirm_show", "click Send")
+    assert s.mode == st.CONFIRMING and s.text == "Allow: click Send?"
+    s.apply("confirm_hide", None)
+    assert s.mode == st.ACTING and s.confirm_desc is None
+
+
+def test_state_error():
+    s = st.UIState()
+    s.apply("task_started", "x")
+    s.apply("error", "boom")
+    assert s.mode == st.ERROR and not s.task_running
 
 
 # ---- agent abort guards ----
@@ -243,8 +250,11 @@ import localdive.agent as agent_mod
 
 
 class _FakeBackend:
-    def __init__(self, replies):
+    def __init__(self, replies, plan=None):
         self.replies = list(replies)
+        self._plan = plan
+    def plan(self, task):
+        return self._plan if self._plan is not None else [task]
     def decide(self, *a, **k):
         return self.replies.pop(0) if self.replies else {"thought": "", "actions": []}
 
@@ -254,6 +264,7 @@ def _make_agent(monkeypatch, backend):
     monkeypatch.setattr(agent_mod, "screen_size_points", lambda: (1512, 982))
     monkeypatch.setattr(agent_mod, "speak", lambda t: None)
     monkeypatch.setattr(agent_mod.config, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(agent_mod.config, "MARKER_DELAY", 0)
     monkeypatch.setattr(agent_mod, "fast_path", lambda t: None)
     monkeypatch.setattr(agent_mod.actions, "execute",
                         lambda a, *g: "click (1,1)")
@@ -326,3 +337,66 @@ def test_recorder_never_stops_stream(monkeypatch):
     r._callback(np.ones((10, 1), np.float32), 10, None, None)  # after stop: ignored
     r.start()
     assert r._stream.started == 1 and r.stop().size == 0
+
+
+# ---- planner flow ----
+
+def test_plan_fast_path_step(monkeypatch):
+    backend = _FakeBackend([], plan=["Open Safari"])
+    ag, q = _make_agent(monkeypatch, backend)
+    monkeypatch.setattr(agent_mod, "fast_path",
+                        lambda t: "Opened Safari." if t == "Open Safari" else None)
+    ag.run()
+    evts = _drain(q)
+    assert any(k == "plan" for k, _ in evts)
+    dones = [p for k, p in evts if k == "done"]
+    assert dones == ["Opened Safari."]
+
+def test_plan_type_step(monkeypatch):
+    backend = _FakeBackend([], plan=["Type: hello world"])
+    ag, q = _make_agent(monkeypatch, backend)
+    executed = []
+    monkeypatch.setattr(agent_mod.actions, "execute",
+                        lambda a, *g: executed.append(a) or "typed")
+    ag.run()
+    assert executed == [{"type": "type", "text": "hello world"}]
+
+def test_plan_press_step(monkeypatch):
+    backend = _FakeBackend([], plan=["Press cmd+n"])
+    ag, q = _make_agent(monkeypatch, backend)
+    executed = []
+    monkeypatch.setattr(agent_mod.actions, "execute",
+                        lambda a, *g: executed.append(a) or "hotkey")
+    ag.run()
+    assert executed == [{"type": "hotkey", "keys": ["command", "n"]}]
+
+def test_step_done_does_not_end_task(monkeypatch):
+    done_reply = {"thought": "", "actions": [{"type": "done", "message": "a done"}]}
+    backend = _FakeBackend([done_reply], plan=["Click a thing", "Type: hi"])
+    ag, q = _make_agent(monkeypatch, backend)
+    executed = []
+    monkeypatch.setattr(agent_mod.actions, "execute",
+                        lambda a, *g: executed.append(a) or "typed")
+    ag.run()
+    # step 1 vision done -> step 2 literal type still ran
+    assert executed == [{"type": "type", "text": "hi"}]
+    dones = [p for k, p in _drain(q) if k == "done"]
+    assert dones  # task finishes once, after the last step
+
+def test_planner_failure_falls_back(monkeypatch):
+    reply = {"thought": "", "actions": [{"type": "done", "message": "ok"}]}
+    backend = _FakeBackend([reply], plan=[])
+    ag, q = _make_agent(monkeypatch, backend)
+    ag.run()
+    dones = [p for k, p in _drain(q) if k == "done"]
+    assert dones == ["ok"]
+
+def test_literal_intent_variants():
+    from localdive.intents import literal_intent
+    assert literal_intent("Type: Hello, world") == {"type": "type", "text": "Hello, world"}
+    assert literal_intent("type hello") == {"type": "type", "text": "hello"}
+    assert literal_intent("Press enter") == {"type": "press", "key": "enter"}
+    assert literal_intent("Press escape") == {"type": "press", "key": "escape"}
+    assert literal_intent("Press opt+cmd+space") == {
+        "type": "hotkey", "keys": ["option", "command", "space"]}
+    assert literal_intent("Click the button") is None

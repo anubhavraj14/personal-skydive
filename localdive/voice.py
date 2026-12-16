@@ -26,8 +26,12 @@ class Recorder:
         self._chunks = []
         self._stream = None
         self.recording = False
+        self.level = 0.0
 
     def _callback(self, indata, frames, t, status):
+        # Cheap RMS of the latest chunk for the UI level meter; runs even when
+        # not recording so the meter always reflects the mic.
+        self.level = float(np.sqrt(np.mean(np.square(indata)))) if indata.size else 0.0
         if self.recording:
             self._chunks.append(indata.copy())
 

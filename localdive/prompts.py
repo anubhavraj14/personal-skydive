@@ -28,9 +28,46 @@ Rules:
 - Never interact with this assistant's own LocalDive status window.
 """
 
-USER_PROMPT = """Task: {task}
+USER_PROMPT = """Overall goal: {task}
+Current step ({i}/{n}): {step}
 
-Previous steps:
+Previous actions for this step:
 {history}
 
-Here is the current screenshot. What next?"""
+Here is the current screenshot. Do ONLY the current step. When the current step is complete, reply with a single done action."""
+
+PLANNER_SYSTEM = """You turn a user's request for their Mac into a short list of simple steps for a computer-use assistant.
+
+Rules:
+- Use 1 to 6 steps. Each step is one short imperative sentence that a beginner could do with one or two clicks or keystrokes.
+- Prefer these exact phrasings when they fit, because they run instantly:
+  "Open <App name>"
+  "Open <browser> and search for <query>"
+  "Search for <query>"
+  "Go to <website.com>"
+  "Type: <exact text>"
+  "Press <key or shortcut, e.g. enter, cmd+n>"
+- To find information on the web (weather, news, prices, facts), use one "Search for <query>" step (or "Open <browser> and search for <query>" if the user named a browser) instead of clicking around.
+- Do not add steps the user did not ask for. Do not add a final "done" step.
+
+Examples:
+Request: open google chrome and tell me the weather of hyderabad
+{"steps": ["Open Google Chrome and search for weather in Hyderabad"]}
+Request: open notes and write a shopping list with milk and eggs
+{"steps": ["Open Notes", "Press cmd+n", "Type: Shopping list - milk, eggs"]}
+Request: turn on dark mode
+{"steps": ["Open System Settings", "Click Appearance in the sidebar", "Click Dark"]}
+
+Reply with ONLY JSON: {"steps": ["...", "..."]}
+"""
+
+PLANNER_USER = "Request: {task}"
+
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "steps": {"type": "array", "minItems": 1, "maxItems": 6,
+                  "items": {"type": "string"}},
+    },
+    "required": ["steps"],
+}

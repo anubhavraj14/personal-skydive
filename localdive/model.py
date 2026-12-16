@@ -7,7 +7,8 @@ from typing import List, Optional
 import ollama
 
 from . import config
-from .prompts import SYSTEM_PROMPT, USER_PROMPT
+from .prompts import (PLAN_SCHEMA, PLANNER_SYSTEM, PLANNER_USER,
+                      SYSTEM_PROMPT, USER_PROMPT)
 
 ACTION_TYPES = ["open_app", "open_url", "click", "double_click", "right_click",
                 "type", "hotkey", "press", "scroll", "wait", "done"]
@@ -73,9 +74,12 @@ class OllamaBackend:
         self.client = ollama.Client(timeout=timeout)
 
     def decide(self, task: str, history: List[str], image_png: bytes,
-               img_w: int, img_h: int) -> dict:
+               img_w: int, img_h: int,
+               step: str = "", step_i: int = 1, step_n: int = 1) -> dict:
         """Return {"thought": str, "actions": [..]} or {"error": str}."""
-        user = USER_PROMPT.format(task=task, history="\n".join(history) or "(none)")
+        user = USER_PROMPT.format(task=task, step=step or task,
+                                  i=step_i, n=step_n,
+                                  history="\n".join(history) or "(none)")
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT.format(w=img_w, h=img_h)},
             {"role": "user", "content": user, "images": [image_png]},
@@ -110,6 +114,26 @@ class OllamaBackend:
             options={"temperature": config.TEMPERATURE, "num_ctx": config.NUM_CTX},
         )
         return r.message.content
+
+    def plan(self, task: str) -> List[str]:
+        """Break a task into 1-6 simple steps (text-only call). [] on failure."""
+        try:
+            r = self.client.chat(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": PLANNER_SYSTEM},
+                    {"role": "user", "content": PLANNER_USER.format(task=task)},
+                ],
+                format=PLAN_SCHEMA,
+                keep_alive=config.KEEP_ALIVE,
+                options={"temperature": config.TEMPERATURE,
+                         "num_ctx": config.NUM_CTX},
+            )
+            parsed = _extract_json(r.message.content) or {}
+            steps = parsed.get("steps") or []
+            return [s for s in steps if isinstance(s, str) and s.strip()][:6]
+        except Exception:
+            return []
 
     def warmup(self) -> None:
         self.client.chat(

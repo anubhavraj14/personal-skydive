@@ -7,7 +7,8 @@ from typing import Optional
 from urllib.parse import quote_plus
 
 APP_DIRS = [Path("/Applications"), Path("/System/Applications"),
-            Path("/System/Applications/Utilities"), Path.home() / "Applications"]
+            Path("/System/Applications/Utilities"), Path.home() / "Applications",
+            Path("/System/Library/CoreServices")]  # Finder.app lives here
 BROWSERS = {"safari", "google chrome", "firefox", "arc", "brave browser", "microsoft edge"}
 
 _OPEN = r"(?:open|launch|start)"
@@ -77,7 +78,46 @@ def fast_path(task: str) -> Optional[str]:
         return f"Opened {url}." if _open(url) else None
     m = RE_OPEN.match(t)
     if m:
-        app = resolve_app(m.group(1))
+        name = m.group(1)
+        app = resolve_app(name)
         if app and _open("-a", app):
             return f"Opened {Path(app).stem}."
+        site = WEB_APPS.get(name.replace(" ", ""))
+        if site and _open("https://" + site):
+            return f"Opened {site}."
+    return None
+
+
+# Web-only services people call "apps" — open the site if no .app exists.
+WEB_APPS = {"youtube": "youtube.com", "gmail": "mail.google.com",
+            "googlemaps": "maps.google.com", "maps": "maps.google.com",
+            "github": "github.com", "chatgpt": "chatgpt.com",
+            "netflix": "netflix.com", "spotify": "open.spotify.com",
+            "whatsapp": "web.whatsapp.com", "googledocs": "docs.google.com",
+            "googlesheets": "sheets.google.com"}
+
+
+RE_TYPE = re.compile(r"^\s*type:?\s+(.+)$", re.IGNORECASE | re.DOTALL)
+RE_PRESS = re.compile(r"^\s*press\s+(.+?)\s*$", re.IGNORECASE)
+
+_KEY_ALIASES = {"cmd": "command", "command": "command", "opt": "option",
+                "option": "option", "ctrl": "ctrl", "control": "ctrl",
+                "return": "enter", "esc": "escape"}
+
+
+def literal_intent(step: str) -> Optional[dict]:
+    """Steps like 'Type: hello' / 'Press enter' / 'Press cmd+n' that don't need
+    the vision model. Returns an action dict or None."""
+    m = RE_TYPE.match(step)
+    if m:
+        return {"type": "type", "text": m.group(1)}
+    m = RE_PRESS.match(step)
+    if m:
+        keys = [k.strip() for k in re.split(r"[+\-]", m.group(1)) if k.strip()]
+        keys = [_KEY_ALIASES.get(k.lower(), k.lower()) for k in keys]
+        if not keys:
+            return None
+        if len(keys) == 1:
+            return {"type": "press", "key": keys[0]}
+        return {"type": "hotkey", "keys": keys}
     return None

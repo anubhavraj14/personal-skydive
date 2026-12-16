@@ -9,7 +9,8 @@ dependencies = [
     "ollama>=0.6.5",
     "pillow>=13.0.0",
     "pyautogui>=0.9.54",
-    "pynput>=1.8.2",
+    "pyobjc-framework-cocoa>=13.1",
+    "pyobjc-framework-quartz>=13.1",
     "pytest>=9.2.0",
     "sounddevice>=0.5.6",
 ]
