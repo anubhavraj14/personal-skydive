@@ -7,6 +7,8 @@ import threading
 import time
 from typing import Callable, List, Optional
 
+import pyautogui
+
 from . import actions, config
 from .intents import fast_path
 from .screen import capture_screen, model_image_size, screen_size_points
@@ -147,6 +149,9 @@ class Agent(threading.Thread):
                         continue
                 try:
                     descs.append(actions.execute(act, img_w, img_h, screen_w, screen_h))
+                except pyautogui.FailSafeException:
+                    self._finish("Stopped: mouse moved to a screen corner.", say_it=False)
+                    return
                 except Exception as exc:
                     descs.append(f"error in {actions.describe(act)}: {exc}")
                 time.sleep(config.SETTLE_SECONDS)

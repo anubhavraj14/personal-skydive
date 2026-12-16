@@ -11,7 +11,8 @@ APP_DIRS = [Path("/Applications"), Path("/System/Applications"),
 BROWSERS = {"safari", "google chrome", "firefox", "arc", "brave browser", "microsoft edge"}
 
 _OPEN = r"(?:open|launch|start)"
-_SEARCH = r"(?:search(?: for)?|google|look up)"
+_SEARCH = (r"(?:(?:open |in )?a new tab and )?"
+           r"(?:search(?: for)?|google|look up|find|tell me|show me|check|what is|what's)(?: the)?")
 RE_OPEN_AND_SEARCH = re.compile(rf"^{_OPEN} (.+?) and {_SEARCH} (.+)$")
 RE_SEARCH = re.compile(rf"^{_SEARCH} (.+)$")
 RE_URL = re.compile(rf"^(?:{_OPEN}|go to|visit) ((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/\S*)?)$")

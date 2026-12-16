@@ -89,6 +89,10 @@ def test_fast_path_open_and_search(fake_apps):
     assert fake_apps[0][2].endswith("q=weather+in+delhi")
     assert fast_path("Open Safari. Search for weather in Delhi.") == "Searched weather in delhi in Safari."
     assert fast_path("open chrome, and google cats") == "Searched cats in Google Chrome."
+    assert (fast_path("Open Google Chrome and tell me the weather of Hyderabad.")
+            == "Searched weather of hyderabad in Google Chrome.")
+    assert (fast_path("Open Google Chrome and open a new tab and search the weather of Hyderabad.")
+            == "Searched weather of hyderabad in Google Chrome.")
 
 def test_fast_path_search_and_url(fake_apps):
     assert fast_path("search for cheap flights") == "Searched for cheap flights."
