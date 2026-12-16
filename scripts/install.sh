@@ -26,14 +26,14 @@ echo "ollama: $OLLAMA_BIN"
 start_ollama "$OLLAMA_BIN"
 
 # --- python deps ---
-# Use uv's own Python (bundles tkinter); Homebrew/system Pythons often lack _tkinter.
+# Use uv-managed Python so native deps (PyObjC, MLX) install cleanly.
 uv python install 3.12
 uv sync
-if ! uv run python -c "import tkinter" >/dev/null 2>&1; then
-    echo "Existing .venv has no tkinter; recreating it with uv-managed Python..."
+if ! uv run python -c "import AppKit, Quartz" >/dev/null 2>&1; then
+    echo "Existing .venv cannot load AppKit; recreating it with uv-managed Python..."
     rm -rf .venv
     uv sync
-    uv run python -c "import tkinter" || { echo "ERROR: tkinter still unavailable" >&2; exit 1; }
+    uv run python -c "import AppKit, Quartz" || { echo "ERROR: AppKit still unavailable" >&2; exit 1; }
 fi
 
 # --- models ---

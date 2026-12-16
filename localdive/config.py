@@ -20,7 +20,7 @@ MARKER_DELAY = 0.25
 OPEN_URL_SETTLE = 1.0
 MULTIPLE_OF = 28
 
-# Global hotkeys (pynput): Ctrl+Option+Space toggles recording, Esc stops a run.
+# Global hotkeys (NSEvent monitors): Ctrl+Option+Space toggles recording, Esc stops a run.
 HOTKEY_RECORD = "record"  # <ctrl>+<alt>+<space>
 HOTKEY_STOP = "<esc>"
 
