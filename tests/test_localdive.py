@@ -274,3 +274,30 @@ def test_low_ram_image_sizes():
         assert w % 28 == 0 and h % 28 == 0
         assert w * h <= 850_000
         assert abs(w / h - sw / sh) < 0.12
+
+
+def test_recorder_never_stops_stream(monkeypatch):
+    import numpy as np
+    from localdive import voice
+
+    class FakeStream:
+        def __init__(self, **kw):
+            self.cb = kw["callback"]
+            self.started = 0
+        def start(self):
+            self.started += 1
+        def stop(self):
+            raise AssertionError("stream.stop must not be called")
+        def close(self):
+            raise AssertionError("stream.close must not be called")
+
+    monkeypatch.setattr(voice.sd, "InputStream", FakeStream)
+    r = voice.Recorder()
+    r._callback(np.ones((10, 1), np.float32), 10, None, None)  # before start: ignored
+    r.start()
+    r._callback(np.ones((160, 1), np.float32), 160, None, None)
+    a = r.stop()
+    assert a.shape == (160,) and not r.recording
+    r._callback(np.ones((10, 1), np.float32), 10, None, None)  # after stop: ignored
+    r.start()
+    assert r._stream.started == 1 and r.stop().size == 0

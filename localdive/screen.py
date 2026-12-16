@@ -50,7 +50,9 @@ def capture_screen(img_w: int, img_h: int) -> bytes:
     """Capture the main display and return PNG bytes resized to img_w x img_h."""
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         path = tmp.name
-    subprocess.run(["screencapture", "-x", "-t", "png", path], check=True)
+    if subprocess.run(["screencapture", "-x", "-t", "png", path]).returncode != 0:
+        raise RuntimeError("Screenshot failed - grant Screen Recording to your "
+                           "terminal app, then restart the terminal.")
     with Image.open(path) as img:
         img = img.convert("RGB").resize((img_w, img_h), Image.LANCZOS)
         import io

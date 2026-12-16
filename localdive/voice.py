@@ -6,39 +6,48 @@ import sounddevice as sd
 from . import config
 
 SAMPLE_RATE = 16000
+SILENCE_PEAK = 0.02
 
 
 class Recorder:
-    """Toggle-style recorder: start() begins capture, stop() returns mono float32 audio."""
+    """Toggle-style recorder over ONE persistent input stream.
+
+    The stream is opened on the first start() and never stopped/closed while the
+    app runs: on some macOS versions PortAudio's stop/close blocks forever when
+    called from another thread. start()/stop() only flip a flag, so they can
+    never hang (and recording begins instantly).
+    """
 
     def __init__(self, sample_rate: int = SAMPLE_RATE):
         self.sample_rate = sample_rate
         self._chunks = []
         self._stream = None
+        self.recording = False
 
-    @property
-    def recording(self) -> bool:
-        return self._stream is not None
+    def _callback(self, indata, frames, t, status):
+        if self.recording:
+            self._chunks.append(indata.copy())
 
     def start(self) -> None:
         if self.recording:
             return
         self._chunks = []
-        self._stream = sd.InputStream(
-            samplerate=self.sample_rate, channels=1, dtype="float32",
-            callback=lambda indata, frames, t, status: self._chunks.append(indata.copy()),
-        )
-        self._stream.start()
+        if self._stream is None:
+            self._stream = sd.InputStream(
+                samplerate=self.sample_rate, channels=1, dtype="float32",
+                callback=self._callback,
+            )
+            self._stream.start()
+        self.recording = True
 
     def stop(self) -> np.ndarray:
         if not self.recording:
             return np.zeros(0, dtype=np.float32)
-        self._stream.stop()
-        self._stream.close()
-        self._stream = None
-        if not self._chunks:
+        self.recording = False
+        chunks, self._chunks = self._chunks, []
+        if not chunks:
             return np.zeros(0, dtype=np.float32)
-        return np.concatenate(self._chunks, axis=0).flatten()
+        return np.concatenate(chunks, axis=0).flatten()
 
 
 def transcribe(audio: np.ndarray) -> str:
@@ -46,7 +55,8 @@ def transcribe(audio: np.ndarray) -> str:
     import gc
     import mlx_whisper
     import mlx.core as mx
-    if audio.size == 0:
+    # Whisper hallucinates words ("Sorry.", "Thank you.") on near-silence.
+    if audio.size < SAMPLE_RATE * 0.3 or float(np.abs(audio).max()) < SILENCE_PEAK:
         return ""
     try:
         result = mlx_whisper.transcribe(audio, path_or_hf_repo=config.WHISPER_REPO)
@@ -60,8 +70,11 @@ def transcribe(audio: np.ndarray) -> str:
 def warmup() -> None:
     """Pre-import mlx_whisper and load the model (transcribes 0.5 s of silence).
     Call once from a background thread at startup."""
-    import mlx_whisper  # noqa: F401  (heavy import — do it off the main thread)
-    transcribe(np.zeros(int(SAMPLE_RATE * 0.5), dtype=np.float32))
+    import mlx_whisper  # (heavy import — do it off the main thread)
+    import mlx.core as mx
+    mlx_whisper.transcribe(np.zeros(int(SAMPLE_RATE * 0.5), dtype=np.float32),
+                           path_or_hf_repo=config.WHISPER_REPO)
+    mx.clear_cache()
 
 
 def load_wav(path: str) -> np.ndarray:
