@@ -17,6 +17,7 @@ MAX_CONSECUTIVE_ERRORS = 2
 MAX_REPEAT_ACTION = 3
 MAX_STEP_ITERS = 8
 MARKER_DELAY = 0.25
+OPEN_URL_SETTLE = 1.0
 MULTIPLE_OF = 28
 
 # Global hotkeys (pynput): Ctrl+Option+Space toggles recording, Esc stops a run.

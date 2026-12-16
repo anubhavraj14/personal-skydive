@@ -81,22 +81,26 @@ def test_resolve_app_fuzzy(fake_apps):
     assert resolve_app("photoshop") is None
 
 def test_fast_path_open_app(fake_apps):
-    assert fast_path("Open Chrome.") == "Opened Google Chrome."
+    r = fast_path("Open Chrome.")
+    assert r.msg == "Opened Google Chrome." and r.app.endswith("Google Chrome.app")
     assert fake_apps == [("-a", "/Applications/Google Chrome.app")]
 
 def test_fast_path_open_and_search(fake_apps):
-    assert fast_path("open Safari and search for weather in Delhi") == "Searched weather in delhi in Safari."
+    r = fast_path("open Safari and search for weather in Delhi")
+    assert r.msg == "Searched weather in delhi in Safari." and r.app.endswith("Safari.app")
     assert fake_apps[0][2].endswith("q=weather+in+delhi")
-    assert fast_path("Open Safari. Search for weather in Delhi.") == "Searched weather in delhi in Safari."
-    assert fast_path("open chrome, and google cats") == "Searched cats in Google Chrome."
-    assert (fast_path("Open Google Chrome and tell me the weather of Hyderabad.")
+    assert fast_path("Open Safari. Search for weather in Delhi.").msg == "Searched weather in delhi in Safari."
+    assert fast_path("open chrome, and google cats").msg == "Searched cats in Google Chrome."
+    assert (fast_path("Open Google Chrome and tell me the weather of Hyderabad.").msg
             == "Searched weather of hyderabad in Google Chrome.")
-    assert (fast_path("Open Google Chrome and open a new tab and search the weather of Hyderabad.")
+    assert (fast_path("Open Google Chrome and open a new tab and search the weather of Hyderabad.").msg
             == "Searched weather of hyderabad in Google Chrome.")
 
 def test_fast_path_search_and_url(fake_apps):
-    assert fast_path("search for cheap flights") == "Searched for cheap flights."
-    assert fast_path("go to youtube.com") == "Opened https://youtube.com."
+    r = fast_path("search for cheap flights")
+    assert r.msg == "Searched for cheap flights." and r.url
+    r = fast_path("go to youtube.com")
+    assert r.msg == "Opened https://youtube.com." and r.url
 
 def test_fast_path_falls_back_to_model(fake_apps):
     assert fast_path("open photoshop") is None
@@ -221,8 +225,8 @@ def test_state_task_flow():
     assert s.mode == st.PLANNING and s.step_n == 2
     s.apply("plan_step", {"i": 2, "n": 2, "step": "Type: hi"})
     assert s.step_i == 2 and "Step 2/2" in s.text
-    s.apply("step", {"thought": "typing now", "action": "type 'hi'"})
-    assert s.caption == "typing now" and s.text == "type 'hi'"
+    s.apply("step", {"thought": "typing now", "action": "Typing “hi”"})
+    assert s.caption == "Typing “hi”" and "Step 2/2" in s.text
     s.apply("done", "All set.")
     assert s.mode == st.DONE and not s.task_running
 
@@ -265,7 +269,9 @@ def _make_agent(monkeypatch, backend):
     monkeypatch.setattr(agent_mod, "speak", lambda t: None)
     monkeypatch.setattr(agent_mod.config, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(agent_mod.config, "MARKER_DELAY", 0)
-    monkeypatch.setattr(agent_mod, "fast_path", lambda t: None)
+    monkeypatch.setattr(agent_mod, "fast_path", lambda t, browser=None: None)
+    monkeypatch.setattr(agent_mod, "wait_frontmost", lambda n, timeout=4.0: True)
+    monkeypatch.setattr(agent_mod.config, "OPEN_URL_SETTLE", 0)
     monkeypatch.setattr(agent_mod.actions, "execute",
                         lambda a, *g: "click (1,1)")
     q = _queue.Queue()
@@ -344,8 +350,9 @@ def test_recorder_never_stops_stream(monkeypatch):
 def test_plan_fast_path_step(monkeypatch):
     backend = _FakeBackend([], plan=["Open Safari"])
     ag, q = _make_agent(monkeypatch, backend)
+    from localdive.intents import Result
     monkeypatch.setattr(agent_mod, "fast_path",
-                        lambda t: "Opened Safari." if t == "Open Safari" else None)
+                        lambda t, browser=None: Result("Opened Safari.", app="/Applications/Safari.app") if t == "Open Safari" else None)
     ag.run()
     evts = _drain(q)
     assert any(k == "plan" for k, _ in evts)
@@ -400,3 +407,40 @@ def test_literal_intent_variants():
     assert literal_intent("Press opt+cmd+space") == {
         "type": "hotkey", "keys": ["option", "command", "space"]}
     assert literal_intent("Click the button") is None
+
+
+def test_fast_path_uses_tracked_browser(fake_apps):
+    r = fast_path("search for weather", browser="Google Chrome")
+    assert r and r.msg.endswith("in Google Chrome.")
+    assert fake_apps[-1][0] == "-a" and "Google Chrome" in fake_apps[-1][1]
+    # URL fast paths too
+    fake_apps.clear()
+    r = fast_path("go to example.com", browser="Safari")
+    assert fake_apps[-1] == ("-a", "/Applications/Safari.app", "https://example.com")
+
+def test_fast_path_no_browser_falls_back_to_default(fake_apps):
+    r = fast_path("search for weather")
+    assert r and fake_apps[-1][0] != "-a"  # bare `open <url>`
+
+def test_friendly():
+    from localdive.actions import friendly
+    assert friendly({"type": "click", "x": 1, "y": 2}) == "Clicking…"
+    assert friendly({"type": "type", "text": "hi"}) == "Typing “hi”"
+    assert friendly({"type": "hotkey", "keys": ["command", "n"]}) == "Pressing ⌘N"
+    assert friendly({"type": "press", "key": "enter"}) == "Pressing ⏎"
+    assert friendly({"type": "open_app", "name": "Notes"}) == "Opening Notes"
+    assert friendly({"type": "scroll", "x": 0, "y": 0, "amount": 3}) == "Scrolling"
+
+def test_agent_waits_for_opened_app(monkeypatch):
+    """Vision open_app triggers wait_frontmost before the next step."""
+    from localdive.intents import Result
+    backend = _FakeBackend([
+        {"thought": "", "actions": [{"type": "open_app", "name": "Notes"}]},
+        {"thought": "", "actions": [{"type": "done", "message": "ok"}]},
+    ], plan=["Open Notes"])
+    ag, q = _make_agent(monkeypatch, backend)
+    waited = []
+    monkeypatch.setattr(agent_mod, "wait_frontmost",
+                        lambda n, timeout=4.0: waited.append(n) or True)
+    ag.run()
+    assert waited == ["Notes"]

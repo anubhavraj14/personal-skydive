@@ -150,6 +150,10 @@ class App:
         self.vev.layer().setBorderWidth_(1.0)
         self.vev.layer().setBorderColor_(
             NSColor.colorWithWhite_alpha_(1, 0.14).CGColor())
+        # Uniform dark base under the vibrancy (also what offscreen renders show).
+        self.vev.layer().setBackgroundColor_(
+            NSColor.colorWithSRGBRed_green_blue_alpha_(
+                0x1C / 255, 0x1C / 255, 0x22 / 255, 0.85).CGColor())
         self.pill.setContentView_(self.vev)
 
         # Orb (gradient circle, animated per state)
@@ -161,6 +165,13 @@ class App:
         self.orb_layer.setColors_(ACCENT_CG)
         self.orb_view.layer().addSublayer_(self.orb_layer)
         self.vev.addSubview_(self.orb_view)
+
+        # Done/error symbol overlaid on the orb
+        self.orb_icon = NSImageView.alloc().initWithFrame_(NSMakeRect(14, 14, 28, 28))
+        self.orb_icon.setImageScaling_(3)  # proportionally up/down
+        self.orb_icon.setContentTintColor_(NSColor.whiteColor())
+        self.orb_icon.setHidden_(True)
+        self.vev.addSubview_(self.orb_icon)
 
         # Waveform bars (listening) — share the orb's spot
         self.bars = []
@@ -204,7 +215,7 @@ class App:
                                             "stop.fill", "onStop:")
         # Confirm buttons (hidden until needed)
         self.allow_btn = self._text_button(NSMakeRect(PILL_W - 152, 12, 68, 32),
-                                           "Allow", "onAllow:")
+                                           "Allow", "onAllow:", accent=True)
         self.deny_btn = self._text_button(NSMakeRect(PILL_W - 76, 12, 68, 32),
                                           "Deny", "onDeny:")
         for b in (self.allow_btn, self.deny_btn):
@@ -224,23 +235,37 @@ class App:
 
     def _circle_button(self, frame, symbol, action):
         b = NSButton.alloc().initWithFrame_(frame)
+        b.setTitle_("")
         b.setBordered_(False)
         b.setWantsLayer_(True)
         b.layer().setCornerRadius_(frame.size.width / 2)
         b.layer().setBackgroundColor_(NSColor.colorWithWhite_alpha_(1, 0.10).CGColor())
         if symbol:
             b.setImage_(_symbol(symbol))
-            b.setImagePosition_(2)  # image only
+            b.setImagePosition_(2)  # NSImageOnly
+            b.setContentTintColor_(NSColor.colorWithWhite_alpha_(1, 0.85))
         b.setTarget_(self.actions)
         b.setAction_(objc.selector(getattr(self.actions, action.rstrip(":") + "_"),
                                    signature=b"v@:@"))
         self.vev.addSubview_(b)
         return b
 
-    def _text_button(self, frame, title, action):
+    def _text_button(self, frame, title, action, accent=False):
         b = NSButton.alloc().initWithFrame_(frame)
         b.setTitle_(title)
-        b.setBezelStyle_(1)  # rounded
+        b.setBordered_(False)
+        b.setWantsLayer_(True)
+        b.layer().setCornerRadius_(14)
+        b.setFont_(NSFont.systemFontOfSize_weight_(13, 0.4))
+        if accent:
+            b.layer().setBackgroundColor_(
+                NSColor.colorWithSRGBRed_green_blue_alpha_(
+                    0x7C / 255, 0x5C / 255, 0xFA / 255, 1).CGColor())
+            b.setContentTintColor_(NSColor.whiteColor())
+        else:
+            b.layer().setBorderWidth_(1.0)
+            b.layer().setBorderColor_(NSColor.colorWithWhite_alpha_(1, 0.4).CGColor())
+            b.setContentTintColor_(NSColor.colorWithWhite_alpha_(1, 0.8))
         b.setTarget_(self.actions)
         b.setAction_(objc.selector(getattr(self.actions, action.rstrip(":") + "_"),
                                    signature=b"v@:@"))
@@ -260,27 +285,39 @@ class App:
         self.overlay.setContentView_(view)
         self.overlay_layer = view.layer()
 
-        # Edge glow: gradient ring (outer rounded rect minus inner).
+        # Edge glow: a ~24 pt soft halo + a crisp ~3 pt gradient line on top.
+        def ring_mask(width):
+            outer = CGPathCreateWithRoundedRect(NSMakeRect(0, 0, sw, sh), 10, 10, None)
+            inner = CGPathCreateWithRoundedRect(
+                NSMakeRect(width, width, sw - 2 * width, sh - 2 * width),
+                10, 10, None)
+            compound = CGPathCreateMutable()
+            CGPathAddPath(compound, None, outer)
+            CGPathAddPath(compound, None, inner)
+            ring = CAShapeLayer.alloc().init()
+            ring.setFillRule_("even-odd")
+            ring.setPath_(compound)
+            return ring
+
+        self.glow_halo = CAGradientLayer.alloc().init()
+        self.glow_halo.setFrame_(NSMakeRect(0, 0, sw, sh))
+        self.glow_halo.setColors_(ACCENT_CG)
+        self.glow_halo.setStartPoint_((0, 0))
+        self.glow_halo.setEndPoint_((1, 1))
+        self.glow_halo.setMask_(ring_mask(24))
+        self.glow_halo.setOpacity_(0.0)
+        self.glow_halo.setShadowColor_(ACCENT_CG[1])
+        self.glow_halo.setShadowRadius_(18.0)
+        self.glow_halo.setShadowOpacity_(0.9)
+        self.glow_halo.setShadowOffset_((0, 0))
+        self.overlay_layer.addSublayer_(self.glow_halo)
+
         self.glow = CAGradientLayer.alloc().init()
         self.glow.setFrame_(NSMakeRect(0, 0, sw, sh))
         self.glow.setColors_(ACCENT_CG)
         self.glow.setStartPoint_((0, 0))
         self.glow.setEndPoint_((1, 1))
-        outer = CGPathCreateWithRoundedRect(NSMakeRect(0, 0, sw, sh), 18, 18, None)
-        inner = CGPathCreateWithRoundedRect(NSMakeRect(12, 12, sw - 24, sh - 24),
-                                            14, 14, None)
-        ring = CAShapeLayer.alloc().init()
-        ring.setFillRule_("even-odd")
-        # mask = outer minus inner: one even-odd path made of both rects.
-        compound = CGPathCreateMutable()
-        CGPathAddPath(compound, None, outer)
-        CGPathAddPath(compound, None, inner)
-        ring.setPath_(compound)
-        self.glow.setMask_(ring)
-        self.glow.setShadowColor_(NSColor.whiteColor().CGColor())
-        self.glow.setShadowRadius_(16.0)
-        self.glow.setShadowOpacity_(0.8)
-        self.glow.setShadowOffset_((0, 0))
+        self.glow.setMask_(ring_mask(3))
         self.glow.setOpacity_(0.0)
         self.overlay_layer.addSublayer_(self.glow)
         self.overlay.orderFrontRegardless()
@@ -354,15 +391,24 @@ class App:
             self.caption.setStringValue_(s.caption)
 
         self._set_orb_mode(s.mode)
-        # bars only while listening
+        # waveform bars only while listening: fast attack, slow decay,
+        # per-bar phase offset so they don't pump in lockstep
         level = getattr(self.recorder, "level", 0.0)
         listening = (s.mode == st.LISTENING)
+        t = time.time()
         for i, bar in enumerate(self.bars):
             bar.setHidden_(not listening)
             if listening:
-                h = 4 + min(1.0, level * 18) * (20 + 4 * math.sin(time.time() * 9 + i))
-                bar.setFrame_(NSMakeRect(20 + i * 4.4, 28 - h / 2, 3.4, h))
-                bar.setCornerRadius_(1.7)
+                phase = 0.65 + 0.35 * math.sin(t * 9 + i * 1.3)
+                target = 3 + min(1.0, level * 20) * 22 * phase
+                if getattr(self, "_bar_h", None) is None:
+                    self._bar_h = [3.0] * len(self.bars)
+                h = target if target > self._bar_h[i] \
+                    else self._bar_h[i] * 0.78 + target * 0.22
+                self._bar_h[i] = h
+                bar.setFrame_(NSMakeRect(20 + i * 6, 28 - h / 2, 3, h))
+                bar.setCornerRadius_(1.5)
+                bar.setBackgroundColor_(ACCENT_CG[i % len(ACCENT_CG)])
         self.orb_layer.setHidden_(listening)
         # border glow while listening
         self.vev.layer().setBorderColor_(
@@ -406,16 +452,20 @@ class App:
 
         # screen glow while a task runs
         want_glow = s.task_running and s.mode not in (st.DONE, st.ERROR)
-        cur = self.glow.opacity()
-        if want_glow and cur < 0.9:
-            self.glow.setOpacity_(min(0.9, cur + 0.06))
-        elif not want_glow and cur > 0:
-            self.glow.setOpacity_(max(0.0, cur - 0.08))
+        for lay, target in ((self.glow, 0.95), (self.glow_halo, 0.45)):
+            cur = lay.opacity()
+            if want_glow and cur < target:
+                lay.setOpacity_(min(target, cur + 0.06))
+            elif not want_glow and cur > 0:
+                lay.setOpacity_(max(0.0, cur - 0.08))
         if want_glow:
-            self._glow_phase += 0.01
+            self._glow_phase += 0.008
             n = len(ACCENT_CG)
             shift = int(self._glow_phase) % n
-            self.glow.setColors_(ACCENT_CG[shift:] + ACCENT_CG[:shift])
+            colors = ACCENT_CG[shift:] + ACCENT_CG[:shift]
+            self.glow.setColors_(colors)
+            self.glow_halo.setColors_(colors)
+            self.glow_halo.setShadowColor_(colors[0])
 
         # expire markers
         now = time.time()
@@ -432,6 +482,7 @@ class App:
             return
         self._orb_mode = mode
         lay = self.orb_layer
+        self.orb_icon.setHidden_(True)
         lay.removeAllAnimations()
         lay.setColors_(ACCENT_CG)
         lay.setOpacity_(1.0)
@@ -460,10 +511,44 @@ class App:
             a.setAutoreverses_(True)
             a.setRepeatCount_(1e9)
             lay.addAnimation_forKey_(a, "pulse")
+        elif mode == st.DONE:
+            lay.setColors_([NSColor.systemGreenColor().CGColor(), ACCENT_CG[2]])
+            self.orb_icon.setImage_(_symbol("checkmark", 15))
+            self.orb_icon.setHidden_(False)
         elif mode == st.ERROR:
             lay.setColors_([NSColor.systemRedColor().CGColor()])
+            self.orb_icon.setImage_(_symbol("exclamationmark", 15))
+            self.orb_icon.setHidden_(False)
         elif mode == st.LISTENING:
             pass  # waveform bars cover the orb
+
+        # shimmer sweep over the text while thinking/planning
+        thinking = mode in (st.THINKING, st.PLANNING, st.TRANSCRIBING)
+        if thinking:
+            self._start_shimmer()
+        elif hasattr(self, "_shimmer") and self._shimmer is not None:
+            self._shimmer.removeFromSuperlayer()
+            self._shimmer = None
+
+    def _start_shimmer(self):
+        if getattr(self, "_shimmer", None) is not None:
+            return
+        clear = NSColor.colorWithWhite_alpha_(1, 0.0).CGColor()
+        band = NSColor.colorWithWhite_alpha_(1, 0.28).CGColor()
+        f = self.label.frame()
+        lay = CAGradientLayer.alloc().init()
+        lay.setFrame_(NSMakeRect(f.origin.x, 0, 90, PILL_H))
+        lay.setColors_([clear, band, clear])
+        lay.setStartPoint_((0, 0.5))
+        lay.setEndPoint_((1, 0.5))
+        a = CABasicAnimation.animationWithKeyPath_("transform.translation.x")
+        a.setFromValue_(-80)
+        a.setToValue_(f.size.width + 160)
+        a.setDuration_(1.6)
+        a.setRepeatCount_(1e9)
+        lay.addAnimation_forKey_(a, "sweep")
+        self.vev.layer().addSublayer_(lay)
+        self._shimmer = lay
 
     # ---------------- markers ----------------
     def _show_marker(self, m):

@@ -2,6 +2,8 @@
 
 import re
 import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote_plus
@@ -56,36 +58,85 @@ def _search_url(q: str) -> str:
     return "https://www.google.com/search?q=" + quote_plus(q)
 
 
-def fast_path(task: str) -> Optional[str]:
-    """Handle the command without the model if possible. Returns a done-message."""
+@dataclass
+class Result:
+    """What a fast path did — lets the caller wait/track what it opened."""
+    msg: str
+    app: Optional[str] = None   # resolved .app path it opened, if any
+    url: Optional[str] = None   # URL it opened, if any
+
+
+def _open_url(url: str, browser: Optional[str] = None) -> bool:
+    """open <url>, preferably in a specific browser (a resolved .app path or name)."""
+    if browser:
+        app = browser if browser.endswith(".app") else resolve_app(browser)
+        if app:
+            return _open("-a", app, url)
+    return _open(url)
+
+
+def fast_path(task: str, browser: Optional[str] = None) -> Optional[Result]:
+    """Handle the command without the model if possible.
+
+    `browser` = name/stem of the browser the user opened earlier in this task —
+    searches and URLs go there instead of the system default.
+    """
     t = normalize(task)
     if " then " in t:
         return None
     m = RE_OPEN_AND_SEARCH.match(t)
     if m:
         app = resolve_app(m.group(1))
-        if app and Path(app).stem.lower() in BROWSERS and _open("-a", app, _search_url(m.group(2))):
-            return f"Searched {m.group(2)} in {Path(app).stem}."
+        if app and Path(app).stem.lower() in BROWSERS \
+                and _open("-a", app, _search_url(m.group(2))):
+            return Result(f"Searched {m.group(2)} in {Path(app).stem}.",
+                          app=app)
         return None
     if " and " in t:
         return None
     m = RE_SEARCH.match(t)
-    if m and _open(_search_url(m.group(1))):
-        return f"Searched for {m.group(1)}."
+    if m:
+        if _open_url(_search_url(m.group(1)), browser):
+            where = f" in {browser}" if browser else ""
+            return Result(f"Searched for {m.group(1)}{where}.",
+                          url=_search_url(m.group(1)))
+        return None
     m = RE_URL.match(t)
     if m:
         url = m.group(1) if m.group(1).startswith("http") else "https://" + m.group(1)
-        return f"Opened {url}." if _open(url) else None
+        if _open_url(url, browser):
+            return Result(f"Opened {url}.", url=url)
+        return None
     m = RE_OPEN.match(t)
     if m:
         name = m.group(1)
         app = resolve_app(name)
         if app and _open("-a", app):
-            return f"Opened {Path(app).stem}."
+            return Result(f"Opened {Path(app).stem}.", app=app)
         site = WEB_APPS.get(name.replace(" ", ""))
-        if site and _open("https://" + site):
-            return f"Opened {site}."
+        if site and _open_url("https://" + site, browser):
+            return Result(f"Opened {site}.", url="https://" + site)
     return None
+
+
+def wait_frontmost(name: str, timeout: float = 4.0) -> bool:
+    """Wait until the app `name` (.app stem or localized name, case-insensitive)
+    is frontmost, then settle 0.3 s. Returns False on timeout."""
+    from AppKit import NSWorkspace
+    target = Path(name).stem.lower()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front and front.localizedName() and \
+                front.localizedName().lower() == target:
+            time.sleep(0.3)
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def is_browser(app_path_or_name: str) -> bool:
+    return Path(app_path_or_name).stem.lower() in BROWSERS
 
 
 # Web-only services people call "apps" — open the site if no .app exists.

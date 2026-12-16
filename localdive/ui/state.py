@@ -54,10 +54,13 @@ class UIState:
             self.step_n = payload["n"]
             self.text = f"Step {self.step_i}/{self.step_n} · {payload['step']}"
         elif kind == "step":
-            self.caption = payload.get("thought", "")
+            # During a plan the main line stays "Step i/n · <step>"; the caption
+            # carries the friendly action (Acting) or the model's thought.
             act = payload.get("action", "")
             if act and act != "—":
-                self.text = act
+                self.caption = act
+            else:
+                self.caption = payload.get("thought", "")
         elif kind == "confirm_show":
             self.mode = CONFIRMING
             self.confirm_desc = payload

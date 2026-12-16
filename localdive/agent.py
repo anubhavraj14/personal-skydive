@@ -10,7 +10,7 @@ from typing import Callable, List, Optional
 import pyautogui
 
 from . import actions, config
-from .intents import fast_path, literal_intent
+from .intents import fast_path, is_browser, literal_intent, wait_frontmost
 from .screen import capture_screen, model_image_size, screen_size_points
 
 LOG_DIR = config.LOG_DIR
@@ -86,7 +86,7 @@ class Agent(threading.Thread):
     def _marker(self, act: dict, img_w: int, img_h: int,
                 screen_w: int, screen_h: int) -> None:
         """Show the user where the next action will land, briefly."""
-        desc = actions.describe(act)
+        desc = actions.friendly(act)
         marker = {"kind": act.get("type"), "desc": desc}
         if "x" in act or "y" in act:
             from .screen import image_to_points
@@ -107,20 +107,37 @@ class Agent(threading.Thread):
                 return f"user declined risky action: {actions.describe(act)}"
         self._marker(act, img_w, img_h, screen_w, screen_h)
         try:
-            return actions.execute(act, img_w, img_h, screen_w, screen_h)
+            desc = actions.execute(act, img_w, img_h, screen_w, screen_h)
+            if act.get("type") == "open_app":
+                # Don't fire follow-up keystrokes before the app is frontmost.
+                wait_frontmost(act["name"])
+                if is_browser(act["name"]):
+                    self._last_browser = act["name"].strip().lower()
+            return desc
         except pyautogui.FailSafeException:
             self._finish("Stopped: mouse moved to a screen corner.", say_it=False)
             return None
         except Exception as exc:
             return f"error in {actions.describe(act)}: {exc}"
 
+    def _note_fast(self, res) -> None:
+        """After a fast path: wait for the opened app / settle the browser."""
+        if res.app:
+            wait_frontmost(res.app)
+            if is_browser(res.app):
+                self._last_browser = res.app
+        elif res.url:
+            time.sleep(config.OPEN_URL_SETTLE)
+
     def _run(self):
         diag(f"task start: {self.task!r} (model={config.MODEL}, rss={rss_bytes()//2**20}MB)")
         self._started = time.time()
-        msg = fast_path(self.task)
-        if msg:
-            self._log({"fast_path": self.task, "result": msg})
-            self._finish(msg)
+        self._last_browser = None
+        res = fast_path(self.task)
+        if res:
+            self._log({"fast_path": self.task, "result": res.msg})
+            self._note_fast(res)
+            self._finish(res.msg)
             return
 
         self.ui.put(("status", "Planning"))
@@ -141,11 +158,12 @@ class Agent(threading.Thread):
                 return
             self.ui.put(("plan_step", {"i": i, "n": len(steps), "step": step}))
             diag(f"step {i}/{len(steps)}: {step!r}")
-            msg = fast_path(step)
-            if msg:
-                self._log({"step": i, "step_text": step, "fast_path": msg})
-                diag(f"  -> instant: {msg}")
-                last_msg = msg
+            res = fast_path(step, browser=self._last_browser)
+            if res:
+                self._log({"step": i, "step_text": step, "fast_path": res.msg})
+                diag(f"  -> instant: {res.msg}")
+                self._note_fast(res)
+                last_msg = res.msg
                 continue
             act = literal_intent(step)
             if act:
@@ -208,14 +226,14 @@ class Agent(threading.Thread):
                     self._finish("Model too slow / not responding — check RAM.")
                     return None
                 self.ui.put(("step", {"thought": "model error",
-                                      "action": reply["error"][:80]}))
+                                      "action": reply["error"][:60]}))
                 continue
             consecutive_errors = 0
 
             thought = reply.get("thought", "")
             dropped = len(reply.get("actions", [])) - len(acts)
             self.ui.put(("step", {"thought": thought,
-                                  "action": actions.describe(acts[0]) if acts else "—"}))
+                                  "action": actions.friendly(acts[0]) if acts else "—"}))
             descs = []
             done_msg = None
             self.ui.put(("status", "Acting"))

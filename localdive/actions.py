@@ -101,3 +101,42 @@ def describe(action: dict) -> str:
     if kind == "done":
         return "finish"
     return str(action)[:80]
+
+
+_KEY_GLYPH = {"command": "⌘", "option": "⌥", "control": "⌃", "ctrl": "⌃",
+              "shift": "⇧", "enter": "⏎", "return": "⏎", "escape": "⎋",
+              "esc": "⎋", "tab": "⇥", "space": "Space", "delete": "⌫",
+              "backspace": "⌫", "up": "↑", "down": "↓", "left": "←", "right": "→"}
+
+
+def _key(k: str) -> str:
+    k = str(k)
+    return _KEY_GLYPH.get(k.lower(), k.upper() if len(k) == 1 else k)
+
+
+def friendly(act: dict) -> str:
+    """Human phrasing for the UI — no raw coordinates."""
+    kind = act.get("type")
+    if kind == "open_app":
+        return f"Opening {act.get('name')}"
+    if kind == "open_url":
+        return f"Opening {act.get('url', '')[:50]}"
+    if kind == "click":
+        return "Clicking…"
+    if kind == "double_click":
+        return "Double-clicking…"
+    if kind == "right_click":
+        return "Right-clicking…"
+    if kind == "type":
+        return f"Typing “{act.get('text', '')[:30]}”"
+    if kind == "hotkey":
+        return "Pressing " + "".join(_key(k) for k in act.get("keys", []))
+    if kind == "press":
+        return f"Pressing {_key(act.get('key', '?'))}"
+    if kind == "scroll":
+        return "Scrolling"
+    if kind == "wait":
+        return "Waiting"
+    if kind == "done":
+        return "Finishing"
+    return str(act)[:60]
